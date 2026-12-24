@@ -1,0 +1,309 @@
+//! `{{Variable}}` substitution. Add new variables to `VARIABLES` and `lookup`.
+
+use crate::model::{MAX_CHARS, MAX_LINES};
+use crate::{api, heart, sysstats, weather};
+
+pub struct VarInfo {
+    pub name: &'static str,
+    pub description: &'static str,
+}
+
+pub const VARIABLES: &[VarInfo] = &[
+    VarInfo { name: "Time", description: "Local time, 24h (14:05). Time|Europe/Berlin for another zone" },
+    VarInfo { name: "Time12", description: "Local time, 12h (2:05 PM). Accepts |Zone too" },
+    VarInfo { name: "Date", description: "Local date (2026-11-29). Accepts |Zone too" },
+    VarInfo { name: "Weekday", description: "Day of the week (Sunday). Accepts |Zone too" },
+    VarInfo { name: "Weather", description: "Conditions and temperature (Partly cloudy, 12°C). Weather|Tokyo for another place" },
+    VarInfo { name: "WeatherIcon", description: "Weather emoji (⛅)" },
+    VarInfo { name: "Condition", description: "Weather conditions (Partly cloudy)" },
+    VarInfo { name: "Temp", description: "Temperature (12°C)" },
+    VarInfo { name: "FeelsLike", description: "Feels-like temperature (9°C)" },
+    VarInfo { name: "TempHigh", description: "Today's high (14°C)" },
+    VarInfo { name: "TempLow", description: "Today's low (6°C)" },
+    VarInfo { name: "Humidity", description: "Relative humidity in % (65)" },
+    VarInfo { name: "Wind", description: "Wind speed (12 km/h)" },
+    VarInfo { name: "Sunrise", description: "Sunrise at the place, local time (07:58)" },
+    VarInfo { name: "Sunset", description: "Sunset at the place, local time (16:02)" },
+    VarInfo { name: "WeatherPlace", description: "The place the weather is for (Berlin, Germany)" },
+    VarInfo { name: "Heartbeat", description: "Heart rate in bpm (72), from an Apple Watch via HeartCast" },
+    VarInfo { name: "Uptime", description: "Time since boot (3h 12m)" },
+    VarInfo { name: "CPU", description: "CPU usage in % (23)" },
+    VarInfo { name: "CPUTemp", description: "CPU temperature in °C (54)" },
+    VarInfo { name: "CPUName", description: "CPU model" },
+    VarInfo { name: "RAMUsed", description: "RAM in use, GB (12.3)" },
+    VarInfo { name: "RAMFree", description: "RAM available, GB (19.0)" },
+    VarInfo { name: "RAMTotal", description: "Installed RAM, GB (31.3)" },
+    VarInfo { name: "RAMPercent", description: "RAM in use, % (39)" },
+    VarInfo { name: "SwapUsed", description: "Swap in use, GB (0.5)" },
+    VarInfo { name: "SwapTotal", description: "Swap size, GB (8.0)" },
+    VarInfo { name: "SwapPercent", description: "Swap in use, % (6)" },
+    VarInfo { name: "GPU", description: "GPU usage in % (87)" },
+    VarInfo { name: "GPUName", description: "GPU model" },
+    VarInfo { name: "VRAMUsed", description: "VRAM in use, GB (5.1)" },
+    VarInfo { name: "VRAMFree", description: "VRAM free, GB (2.9)" },
+    VarInfo { name: "VRAMTotal", description: "VRAM size, GB (8.0)" },
+    VarInfo { name: "VRAMPercent", description: "VRAM in use, % (64)" },
+    VarInfo { name: "CurrentSong", description: "Artist – Title from Spotify (needs the extension). Empty when nothing plays" },
+    VarInfo { name: "Song", description: "Song title" },
+    VarInfo { name: "Artist", description: "Song artist(s)" },
+    VarInfo { name: "Album", description: "Song album" },
+    VarInfo { name: "SongElapsed", description: "Time into the song (1:23)" },
+    VarInfo { name: "SongLength", description: "Song length (3:45)" },
+    VarInfo { name: "SongRemaining", description: "Time left (2:22)" },
+    VarInfo { name: "SongProgress", description: "Progress in % (37)" },
+    VarInfo { name: "SongBar", description: "Progress bar (━━━●──────). SongBar|20 for a longer one" },
+    VarInfo { name: "SongStatus", description: "▶ when playing, ⏸ when paused" },
+];
+
+/// Shown for a stat the system doesn't report (no GPU, no temperature sensor, ...).
+const NA: &str = "N/A";
+
+/// Resolve `Name` or `Name|arg`. `None` leaves the `{{placeholder}}` in place.
+fn lookup(expr: &str) -> Option<String> {
+    let (name, arg) = match expr.split_once('|') {
+        Some((n, a)) => (n.trim(), Some(a.trim())),
+        None => (expr, None),
+    };
+    match name {
+        "Time" | "Time12" | "Date" | "Weekday" => {
+            let fmt = match name {
+                "Time" => "%H:%M",
+                "Time12" => "%-I:%M %p",
+                "Date" => "%Y-%m-%d",
+                _ => "%A",
+            };
+            match arg {
+                None => Some(chrono::Local::now().format(fmt).to_string()),
+                // An unknown zone leaves the placeholder visible so the typo is obvious.
+                Some(zone) => {
+                    let tz: chrono_tz::Tz = zone.parse().ok()?;
+                    Some(chrono::Utc::now().with_timezone(&tz).format(fmt).to_string())
+                }
+            }
+        }
+        "SongBar" => {
+            let width = match arg {
+                None => 10,
+                Some(a) => a.parse::<usize>().ok().filter(|w| (2..=40).contains(w))?,
+            };
+            Some(api::song().and_then(|s| Some(progress_bar(s.position_ms()?, s.update.duration_ms?, width))).unwrap_or_default())
+        }
+        "Weather" | "WeatherIcon" | "Condition" | "Temp" | "FeelsLike" | "TempHigh" | "TempLow" | "Humidity"
+        | "Wind" | "Sunrise" | "Sunset" | "WeatherPlace" => Some(weather_var(name, arg)),
+        _ if arg.is_some() => None,
+        "Heartbeat" => Some(heart::bpm().map_or_else(|| NA.into(), |b| b.to_string())),
+        _ => song_var(name).or_else(|| stat(name)),
+    }
+}
+
+fn stat(name: &str) -> Option<String> {
+    let s = sysstats::snapshot();
+    let v = live_stat(name, &s)?;
+    Some(match name {
+        "Uptime" | "CPUName" | "GPUName" => v,
+        _ if s.unavailable => NA.into(),
+        // CPU usage needs two samples; show a placeholder for the first second.
+        _ if !s.ready => "…".into(),
+        _ => v,
+    })
+}
+
+fn live_stat(name: &str, s: &sysstats::Snapshot) -> Option<String> {
+    let na = || NA.to_string();
+    let gpu = s.gpu.as_ref();
+    let vram = gpu.and_then(|g| Some((g.vram_used?, g.vram_total?)));
+    Some(match name {
+        "Uptime" => s.uptime.map(fmt_duration).unwrap_or_else(na),
+        "CPUName" => non_empty(&s.cpu_name),
+        "GPUName" => gpu.map(|g| g.name.clone()).unwrap_or_else(na),
+        "CPU" => format!("{:.0}", s.cpu_usage),
+        "CPUTemp" => s.cpu_temp.map(|t| format!("{t:.0}")).unwrap_or_else(na),
+        "RAMUsed" => gb(s.ram_used),
+        "RAMFree" => gb(s.ram_available),
+        "RAMTotal" => gb(s.ram_total),
+        "RAMPercent" => percent(s.ram_used, s.ram_total),
+        "SwapUsed" => gb(s.swap_used),
+        "SwapTotal" => gb(s.swap_total),
+        "SwapPercent" => percent(s.swap_used, s.swap_total),
+        "GPU" => gpu.and_then(|g| g.usage).map(|u| format!("{u:.0}")).unwrap_or_else(na),
+        "VRAMUsed" => vram.map(|(u, _)| gb(u)).unwrap_or_else(na),
+        "VRAMFree" => vram.map(|(u, t)| gb(t.saturating_sub(u))).unwrap_or_else(na),
+        "VRAMTotal" => vram.map(|(_, t)| gb(t)).unwrap_or_else(na),
+        "VRAMPercent" => vram.map(|(u, t)| percent(u, t)).unwrap_or_else(na),
+        _ => return None,
+    })
+}
+
+/// Song variables are empty when nothing is playing, so a clip like "🎵 {{CurrentSong}}" degrades quietly.
+fn song_var(name: &str) -> Option<String> {
+    const NAMES: &[&str] =
+        &["CurrentSong", "Song", "Artist", "Album", "SongElapsed", "SongLength", "SongRemaining", "SongProgress", "SongStatus"];
+    if !NAMES.contains(&name) {
+        return None;
+    }
+    let Some(s) = api::song() else { return Some(String::new()) };
+    let u = &s.update;
+    let pos = s.position_ms();
+    let opt = |v: Option<String>| v.unwrap_or_default();
+    Some(match name {
+        "CurrentSong" => {
+            let artist = s.artist();
+            if artist.is_empty() { u.title.clone() } else { format!("{artist} – {}", u.title) }
+        }
+        "Song" => u.title.clone(),
+        "Artist" => s.artist(),
+        "Album" => opt(u.album.clone()),
+        "SongElapsed" => opt(pos.map(fmt_ms)),
+        "SongLength" => opt(u.duration_ms.map(fmt_ms)),
+        "SongRemaining" => opt(pos.zip(u.duration_ms).map(|(p, d)| fmt_ms(d.saturating_sub(p)))),
+        "SongProgress" => opt(pos.zip(u.duration_ms).map(|(p, d)| percent(p, d))),
+        _ => (if u.playing { "▶" } else { "⏸" }).into(),
+    })
+}
+
+/// "…" while the first fetch runs, "N/A" with no location set or when the fetch failed
+/// (the settings panel shows why).
+fn weather_var(name: &str, location: Option<&str>) -> String {
+    let w = match weather::get(location) {
+        Some(weather::Entry::Ready(w)) => w,
+        Some(weather::Entry::Loading) => return "…".into(),
+        _ => return NA.into(),
+    };
+    let u = weather::units();
+    let (condition, icon) = weather::describe(w.code, w.is_day);
+    match name {
+        "Weather" => format!("{condition}, {}", weather::temp(w.temp_c, u)),
+        "WeatherIcon" => icon.into(),
+        "Condition" => condition.into(),
+        "Temp" => weather::temp(w.temp_c, u),
+        "FeelsLike" => weather::temp(w.feels_c, u),
+        "TempHigh" => weather::temp(w.high_c, u),
+        "TempLow" => weather::temp(w.low_c, u),
+        "Humidity" => format!("{:.0}", w.humidity),
+        "Wind" => weather::wind(w.wind_kmh, u),
+        "Sunrise" => w.sunrise,
+        "Sunset" => w.sunset,
+        _ => w.place,
+    }
+}
+
+fn fmt_ms(ms: u64) -> String {
+    let secs = ms / 1000;
+    if secs >= 3600 {
+        format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
+    } else {
+        format!("{}:{:02}", secs / 60, secs % 60)
+    }
+}
+
+fn progress_bar(pos: u64, dur: u64, width: usize) -> String {
+    let filled = if dur == 0 { 0 } else { ((pos as f64 / dur as f64) * (width - 1) as f64).round() as usize };
+    let filled = filled.min(width - 1);
+    format!("{}●{}", "━".repeat(filled), "─".repeat(width - 1 - filled))
+}
+
+fn non_empty(s: &str) -> String {
+    if s.is_empty() { NA.into() } else { s.into() }
+}
+
+fn gb(bytes: u64) -> String {
+    format!("{:.1}", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+}
+
+fn percent(used: u64, total: u64) -> String {
+    if total == 0 { "0".into() } else { format!("{:.0}", used as f64 * 100.0 / total as f64) }
+}
+
+fn fmt_duration(secs: u64) -> String {
+    let (d, h, m) = (secs / 86_400, secs / 3_600 % 24, secs / 60 % 60);
+    if d > 0 { format!("{d}d {h}h") } else if h > 0 { format!("{h}h {m}m") } else { format!("{m}m") }
+}
+
+pub fn render(template: &str) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(open) = rest.find("{{") {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 2..];
+        match after.find("}}") {
+            Some(close) => {
+                let name = after[..close].trim();
+                match lookup(name) {
+                    Some(v) => out.push_str(&v),
+                    None => out.push_str(&rest[open..open + 2 + close + 2]),
+                }
+                rest = &after[close + 2..];
+            }
+            None => {
+                out.push_str(&rest[open..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Clamp text to VRChat's chatbox limits (144 chars, 9 lines).
+pub fn clamp_to_chatbox(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().take(MAX_LINES).collect();
+    lines.join("\n").chars().take(MAX_CHARS).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_unknown_and_plain_text() {
+        assert_eq!(render("hi {{Nope}} there"), "hi {{Nope}} there");
+        assert_eq!(render("no vars"), "no vars");
+        assert_eq!(render("broken {{Time"), "broken {{Time");
+    }
+
+    #[test]
+    fn substitutes_known() {
+        let r = render("[{{ Weekday }}]");
+        assert!(!r.contains("{{"), "{r}");
+    }
+
+    #[test]
+    fn timezones() {
+        assert_ne!(render("{{Time|Europe/Berlin}}"), "{{Time|Europe/Berlin}}");
+        assert_ne!(render("{{ Date | Asia/Tokyo }}"), "{{ Date | Asia/Tokyo }}");
+        assert_eq!(render("{{Time|Not/AZone}}"), "{{Time|Not/AZone}}");
+        let utc = chrono::Utc::now().format("%H:%M").to_string();
+        assert_eq!(render("{{Time|UTC}}"), utc);
+    }
+
+    #[test]
+    fn stats_resolve() {
+        for v in ["CPU", "RAMUsed", "RAMPercent", "VRAMTotal", "Uptime"] {
+            let r = render(&format!("{{{{{v}}}}}"));
+            assert!(!r.contains("{{"), "{v}: {r}");
+        }
+        assert_eq!(render("{{CPU|x}}"), "{{CPU|x}}");
+        // No sensor in tests.
+        assert_eq!(render("{{Heartbeat}}"), NA);
+    }
+
+    #[test]
+    fn song_helpers() {
+        assert_eq!(fmt_ms(83_000), "1:23");
+        assert_eq!(fmt_ms(3_723_000), "1:02:03");
+        assert_eq!(progress_bar(0, 100, 5), "●────");
+        assert_eq!(progress_bar(50, 100, 5), "━━●──");
+        assert_eq!(progress_bar(100, 100, 5), "━━━━●");
+        // No song in tests: song variables are empty, unknown widths stay as written.
+        assert_eq!(render("[{{CurrentSong}}]"), "[]");
+        assert_eq!(render("{{SongBar|x}}"), "{{SongBar|x}}");
+    }
+
+    #[test]
+    fn clamps() {
+        let long = "x".repeat(200);
+        assert_eq!(clamp_to_chatbox(&long).chars().count(), MAX_CHARS);
+        let many = "a\n".repeat(20);
+        assert_eq!(clamp_to_chatbox(&many).lines().count(), MAX_LINES);
+    }
+}

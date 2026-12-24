@@ -1,0 +1,213 @@
+//! Local HTTP API on 127.0.0.1 that the browser extension pushes "now playing" data to.
+//!
+//! - `POST   /v1/spotify`  JSON body (see [`SongUpdate`]) → 204
+//! - `DELETE /v1/spotify`  forget the current song (tab closed) → 204
+//! - `GET    /v1/spotify`  current song as JSON, for debugging
+//! - `GET    /v1/status`   `{"app":"vrcosc","version":"..."}` so the extension can check the connection
+//!
+//! Web pages can't drive it: requests with a non-extension `Origin`, or a `Host` other
+//! than localhost, are refused (blocks drive-by POSTs and DNS rebinding).
+
+use serde::{Deserialize, Serialize};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+pub const PORT: u16 = 9123;
+const MAX_BODY: usize = 16 * 1024;
+/// Forget the song if the extension goes quiet this long. Chrome may throttle a paused,
+/// hidden Spotify tab to about one update a minute, so this is generous.
+const STALE_AFTER: Duration = Duration::from_secs(90);
+
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct SongUpdate {
+    pub title: String,
+    pub artists: Vec<String>,
+    pub album: Option<String>,
+    pub duration_ms: Option<u64>,
+    pub position_ms: Option<u64>,
+    pub playing: bool,
+    pub url: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Song {
+    pub update: SongUpdate,
+    pub received_at: Instant,
+}
+
+impl Song {
+    pub fn artist(&self) -> String {
+        self.update.artists.join(", ")
+    }
+
+    /// Position now, moving forward from the last update while playing.
+    pub fn position_ms(&self) -> Option<u64> {
+        let pos = self.update.position_ms?;
+        let pos = if self.update.playing { pos + self.received_at.elapsed().as_millis() as u64 } else { pos };
+        Some(match self.update.duration_ms {
+            Some(d) => pos.min(d),
+            None => pos,
+        })
+    }
+}
+
+#[derive(Default)]
+struct State {
+    song: Option<Song>,
+    listening: Option<Result<(), String>>,
+}
+
+static STATE: Mutex<State> = Mutex::new(State { song: None, listening: None });
+
+/// The current song, or `None` if nothing is playing or the extension went quiet.
+pub fn song() -> Option<Song> {
+    let s = STATE.lock().unwrap();
+    s.song.clone().filter(|s| s.received_at.elapsed() < STALE_AFTER && !s.update.title.is_empty())
+}
+
+/// `None` while starting, `Some(Err)` if the port couldn't be opened.
+pub fn listening() -> Option<Result<(), String>> {
+    STATE.lock().unwrap().listening.clone()
+}
+
+pub fn spawn() {
+    std::thread::Builder::new()
+        .name("api".into())
+        .spawn(|| {
+            let listener = match TcpListener::bind(("127.0.0.1", PORT)) {
+                Ok(l) => l,
+                Err(e) => {
+                    STATE.lock().unwrap().listening = Some(Err(format!("port {PORT}: {e}")));
+                    return;
+                }
+            };
+            STATE.lock().unwrap().listening = Some(Ok(()));
+            for stream in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let _ = handle(stream);
+                });
+            }
+        })
+        .expect("spawn api thread");
+}
+
+struct Request {
+    method: String,
+    path: String,
+    host: Option<String>,
+    origin: Option<String>,
+    content_type: Option<String>,
+    body: Vec<u8>,
+}
+
+fn handle(stream: TcpStream) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let mut writer = stream.try_clone()?;
+    let (status, body) = match read_request(stream) {
+        Ok(req) => route(&req),
+        Err(msg) => (400, msg),
+    };
+    let reason = match status {
+        200 => "OK",
+        204 => "No Content",
+        400 => "Bad Request",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        413 => "Payload Too Large",
+        415 => "Unsupported Media Type",
+        _ => "Error",
+    };
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    writer.write_all(head.as_bytes())?;
+    writer.write_all(body.as_bytes())?;
+    writer.flush()
+}
+
+fn read_request(stream: TcpStream) -> Result<Request, String> {
+    let mut r = BufReader::new(stream.take(MAX_BODY as u64 + 8 * 1024));
+    let mut line = String::new();
+    r.read_line(&mut line).map_err(|e| e.to_string())?;
+    let mut parts = line.split_whitespace();
+    let method = parts.next().ok_or("empty request")?.to_string();
+    let path = parts.next().ok_or("no path")?.to_string();
+
+    let (mut host, mut origin, mut content_type, mut len) = (None, None, None, 0usize);
+    loop {
+        line.clear();
+        if r.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+            return Err("headers cut off".into());
+        }
+        let l = line.trim_end();
+        if l.is_empty() {
+            break;
+        }
+        let Some((k, v)) = l.split_once(':') else { continue };
+        let v = v.trim().to_string();
+        match k.trim().to_ascii_lowercase().as_str() {
+            "host" => host = Some(v),
+            "origin" => origin = Some(v),
+            "content-type" => content_type = Some(v),
+            "content-length" => len = v.parse().map_err(|_| "bad content-length")?,
+            _ => {}
+        }
+    }
+    if len > MAX_BODY {
+        return Err("body too large".into());
+    }
+    let mut body = vec![0; len];
+    r.read_exact(&mut body).map_err(|e| e.to_string())?;
+    Ok(Request { method, path, host, origin, content_type, body })
+}
+
+fn route(req: &Request) -> (u16, String) {
+    let host_ok = req.host.as_deref().is_some_and(|h| {
+        let name = h.rsplit_once(':').map_or(h, |(n, _)| n);
+        matches!(name, "127.0.0.1" | "localhost" | "[::1]")
+    });
+    let origin_ok = req
+        .origin
+        .as_deref()
+        .is_none_or(|o| o.starts_with("chrome-extension://") || o.starts_with("moz-extension://"));
+    if !host_ok || !origin_ok {
+        return (403, r#"{"error":"forbidden"}"#.into());
+    }
+
+    let path = req.path.split('?').next().unwrap_or("");
+    match (req.method.as_str(), path) {
+        ("GET", "/v1/status") => (200, format!(r#"{{"app":"vrcosc","version":"{}"}}"#, env!("CARGO_PKG_VERSION"))),
+        ("GET", "/v1/spotify") => {
+            let body = song().map(|s| {
+                let mut u = s.update.clone();
+                u.position_ms = s.position_ms();
+                u
+            });
+            (200, serde_json::to_string(&body).unwrap_or_default())
+        }
+        ("POST", "/v1/spotify") => {
+            // Requiring JSON forces a CORS preflight for any web page, which we never approve.
+            if !req.content_type.as_deref().is_some_and(|c| c.starts_with("application/json")) {
+                return (415, r#"{"error":"expected application/json"}"#.into());
+            }
+            match serde_json::from_slice::<SongUpdate>(&req.body) {
+                Ok(update) => {
+                    STATE.lock().unwrap().song = Some(Song { update, received_at: Instant::now() });
+                    (204, String::new())
+                }
+                Err(e) => (400, serde_json::json!({ "error": e.to_string() }).to_string()),
+            }
+        }
+        ("DELETE", "/v1/spotify") => {
+            STATE.lock().unwrap().song = None;
+            (204, String::new())
+        }
+        (_, "/v1/status" | "/v1/spotify") => (405, r#"{"error":"method not allowed"}"#.into()),
+        _ => (404, r#"{"error":"not found"}"#.into()),
+    }
+}

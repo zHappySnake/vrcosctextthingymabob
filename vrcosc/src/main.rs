@@ -1,0 +1,39 @@
+mod api;
+mod app;
+mod emoji;
+mod engine;
+mod heart;
+mod model;
+mod osc;
+mod sysstats;
+mod template;
+mod timeline;
+mod weather;
+
+use eframe::egui;
+use std::sync::{Arc, Mutex};
+
+fn main() -> eframe::Result {
+    let saved = app::load();
+    weather::configure(&saved.settings.weather_location, saved.settings.weather_units);
+    heart::set_enabled(saved.settings.heart_rate);
+    let shared = Arc::new(Mutex::new(model::Shared {
+        project: saved.project,
+        settings: saved.settings,
+        ..Default::default()
+    }));
+    sysstats::start();
+    api::spawn();
+    heart::spawn();
+    engine::spawn(shared.clone());
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("VRC Chatbox Timeline")
+            .with_app_id("vrcosc")
+            .with_inner_size([960.0, 600.0])
+            .with_min_inner_size([640.0, 420.0]),
+        ..Default::default()
+    };
+    eframe::run_native("vrcosc", options, Box::new(|_cc| Ok(Box::new(app::App::new(shared)))))
+}

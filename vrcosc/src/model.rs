@@ -1,0 +1,232 @@
+use serde::{Deserialize, Serialize};
+use std::time::Instant;
+
+/// Shortest allowed clip. VRChat throttles chatbox spam, so very short clips wouldn't show anyway.
+pub const MIN_CLIP: f64 = 1.5;
+pub const MIN_LENGTH: f64 = 2.0;
+/// VRChat chatbox limits.
+pub const MAX_CHARS: usize = 144;
+pub const MAX_LINES: usize = 9;
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Clip {
+    pub id: u64,
+    pub start: f64,
+    pub duration: f64,
+    pub text: String,
+}
+
+impl Clip {
+    pub fn end(&self) -> f64 {
+        self.start + self.duration
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Project {
+    /// Loop length in seconds.
+    pub length: f64,
+    pub clips: Vec<Clip>,
+    pub next_id: u64,
+}
+
+impl Default for Project {
+    fn default() -> Self {
+        let mut p = Self { length: 30.0, clips: Vec::new(), next_id: 1 };
+        p.add_clip(0.0, 10.0, "Hello from the timeline!".into());
+        p.add_clip(10.0, 10.0, "It's {{Time}} for me".into());
+        p.add_clip(20.0, 10.0, "Now playing: {{CurrentSong}}".into());
+        p
+    }
+}
+
+impl Project {
+    pub fn add_clip(&mut self, start: f64, duration: f64, text: String) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.clips.push(Clip { id, start, duration, text });
+        self.sort();
+        id
+    }
+
+    pub fn sort(&mut self) {
+        self.clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+    }
+
+    pub fn get(&self, id: u64) -> Option<&Clip> {
+        self.clips.iter().find(|c| c.id == id)
+    }
+
+    pub fn get_mut(&mut self, id: u64) -> Option<&mut Clip> {
+        self.clips.iter_mut().find(|c| c.id == id)
+    }
+
+    pub fn remove(&mut self, id: u64) {
+        self.clips.retain(|c| c.id != id);
+    }
+
+    pub fn clip_at(&self, t: f64) -> Option<&Clip> {
+        self.clips.iter().find(|c| t >= c.start && t < c.end())
+    }
+
+    pub fn last_end(&self) -> f64 {
+        self.clips.iter().map(Clip::end).fold(0.0, f64::max)
+    }
+
+    /// The free range a clip may occupy without overlapping neighbours: (prev_end, next_start).
+    pub fn neighbour_bounds(&self, id: u64) -> (f64, f64) {
+        let Some(me) = self.get(id) else { return (0.0, self.length) };
+        let mut lo: f64 = 0.0;
+        let mut hi = self.length;
+        for c in &self.clips {
+            if c.id == id {
+                continue;
+            }
+            if c.start < me.start {
+                lo = lo.max(c.end());
+            } else {
+                hi = hi.min(c.start);
+            }
+        }
+        (lo, hi)
+    }
+
+    /// The empty gap containing time `t`, if any.
+    pub fn gap_at(&self, t: f64) -> Option<(f64, f64)> {
+        if t < 0.0 || t >= self.length || self.clip_at(t).is_some() {
+            return None;
+        }
+        let lo = self.clips.iter().map(Clip::end).filter(|&e| e <= t).fold(0.0, f64::max);
+        let hi = self.clips.iter().map(|c| c.start).filter(|&s| s > t).fold(self.length, f64::min);
+        Some((lo, hi))
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Settings {
+    pub host: String,
+    pub port: u16,
+    /// Master switch for sending OSC.
+    pub enabled: bool,
+    /// Play VRChat's notification sound when the text changes.
+    pub notify_sound: bool,
+    /// Minimum seconds between messages (VRChat spam protection).
+    pub min_interval: f64,
+    /// Re-send the current text this often so the bubble doesn't time out.
+    pub keepalive: f64,
+    /// Default place for weather variables ("Berlin", "Paris, US", "52.52, 13.41").
+    pub weather_location: String,
+    pub weather_units: crate::weather::Units,
+    /// Receive heart rate over Bluetooth.
+    pub heart_rate: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            host: "127.0.0.1".into(),
+            port: 9000,
+            enabled: true,
+            notify_sound: false,
+            min_interval: 1.5,
+            keepalive: 10.0,
+            weather_location: String::new(),
+            weather_units: crate::weather::Units::Metric,
+            heart_rate: true,
+        }
+    }
+}
+
+impl Settings {
+    pub fn target(&self) -> String {
+        format!("{}:{}", self.host, self.port)
+    }
+}
+
+/// Playback clock. Position is derived from an anchor so it's exact regardless of tick rate.
+pub struct Playback {
+    pub playing: bool,
+    anchor: Instant,
+    anchor_pos: f64,
+}
+
+impl Default for Playback {
+    fn default() -> Self {
+        Self { playing: false, anchor: Instant::now(), anchor_pos: 0.0 }
+    }
+}
+
+impl Playback {
+    pub fn position(&self, length: f64) -> f64 {
+        let raw = if self.playing {
+            self.anchor_pos + self.anchor.elapsed().as_secs_f64()
+        } else {
+            self.anchor_pos
+        };
+        raw.rem_euclid(length.max(MIN_LENGTH))
+    }
+
+    pub fn seek(&mut self, pos: f64) {
+        self.anchor_pos = pos;
+        self.anchor = Instant::now();
+    }
+
+    pub fn set_playing(&mut self, playing: bool, length: f64) {
+        let pos = self.position(length);
+        self.playing = playing;
+        self.seek(pos);
+    }
+}
+
+#[derive(Default)]
+pub struct Status {
+    pub last_sent: Option<String>,
+    pub last_sent_at: Option<Instant>,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SaveFile {
+    pub project: Project,
+    pub settings: Settings,
+}
+
+/// Everything shared between the UI thread and the OSC engine thread.
+#[derive(Default)]
+pub struct Shared {
+    pub project: Project,
+    pub settings: Settings,
+    pub playback: Playback,
+    pub status: Status,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn proj() -> Project {
+        let mut p = Project { length: 30.0, clips: vec![], next_id: 1 };
+        p.add_clip(0.0, 5.0, "a".into());
+        p.add_clip(10.0, 5.0, "b".into());
+        p
+    }
+
+    #[test]
+    fn clip_lookup_and_gaps() {
+        let p = proj();
+        assert_eq!(p.clip_at(2.0).unwrap().text, "a");
+        assert!(p.clip_at(5.0).is_none());
+        assert_eq!(p.gap_at(7.0), Some((5.0, 10.0)));
+        assert_eq!(p.gap_at(20.0), Some((15.0, 30.0)));
+        assert_eq!(p.gap_at(2.0), None);
+    }
+
+    #[test]
+    fn neighbour_bounds() {
+        let p = proj();
+        assert_eq!(p.neighbour_bounds(1), (0.0, 10.0));
+        assert_eq!(p.neighbour_bounds(2), (5.0, 30.0));
+    }
+}
