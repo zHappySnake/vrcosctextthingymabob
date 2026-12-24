@@ -78,3 +78,34 @@ fn record(shared: &Arc<Mutex<Shared>>, res: std::io::Result<()>, text: String) {
         Err(e) => s.status.error = Some(e.to_string()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::UdpSocket;
+
+    /// Plays a clip against a stand-in for VRChat, then pauses.
+    #[test]
+    fn sends_the_clip_and_clears_on_pause() {
+        let vrchat = UdpSocket::bind("127.0.0.1:0").unwrap();
+        vrchat.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let receive = || {
+            let mut buf = [0; 512];
+            let n = vrchat.recv(&mut buf).unwrap();
+            buf[..n].to_vec()
+        };
+        let message = |text| osc::encode("/chatbox/input", &[osc::Arg::Str(text), osc::Arg::Bool(true), osc::Arg::Bool(false)]);
+
+        let mut s = Shared::default();
+        s.settings.port = vrchat.local_addr().unwrap().port();
+        s.project.clips.clear();
+        s.project.add_clip(0.0, 30.0, "hello".into());
+        s.playback.set_playing(true, 30.0);
+        let shared = Arc::new(Mutex::new(s));
+        spawn(shared.clone());
+
+        assert_eq!(receive(), message("hello"));
+        shared.lock().unwrap().playback.set_playing(false, 30.0);
+        assert_eq!(receive(), message(""));
+    }
+}

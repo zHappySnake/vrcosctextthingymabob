@@ -229,4 +229,27 @@ mod tests {
         assert_eq!(p.neighbour_bounds(1), (0.0, 10.0));
         assert_eq!(p.neighbour_bounds(2), (5.0, 30.0));
     }
+
+    #[test]
+    fn playback_loops_and_pauses() {
+        let mut p = Playback::default();
+        p.seek(35.0);
+        assert_eq!(p.position(30.0), 5.0);
+        p.set_playing(true, 30.0);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(p.position(30.0) > 5.0);
+        p.set_playing(false, 30.0);
+        assert_eq!(p.position(30.0), p.position(30.0));
+    }
+
+    #[test]
+    fn save_file_round_trip_and_defaults() {
+        let saved = serde_json::to_string(&SaveFile { project: proj(), settings: Settings::default() }).unwrap();
+        let loaded: SaveFile = serde_json::from_str(&saved).unwrap();
+        assert_eq!(loaded.project.clips.len(), 2);
+        // Settings missing from an older file get their defaults.
+        let old: SaveFile = serde_json::from_str(r#"{"settings":{"port":9001}}"#).unwrap();
+        assert_eq!(old.settings.target(), "127.0.0.1:9001");
+        assert_eq!(old.settings.min_interval, 1.5);
+    }
 }

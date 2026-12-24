@@ -211,3 +211,84 @@ fn route(req: &Request) -> (u16, String) {
         _ => (404, r#"{"error":"not found"}"#.into()),
     }
 }
+
+/// Tests share the one `STATE`; hold this while depending on which song is set.
+#[cfg(test)]
+pub static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+pub fn set_test_song(update: Option<SongUpdate>) {
+    STATE.lock().unwrap().song = update.map(|update| Song { update, received_at: Instant::now() });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Send raw bytes through a real socket and return (status, body).
+    fn send(raw: &str) -> (u16, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        client.write_all(raw.as_bytes()).unwrap();
+        handle(server).unwrap();
+        let mut res = String::new();
+        client.read_to_string(&mut res).unwrap();
+        let (head, body) = res.split_once("\r\n\r\n").unwrap();
+        (head.split(' ').nth(1).unwrap().parse().unwrap(), body.to_string())
+    }
+
+    fn request(method: &str, path: &str, headers: &str, body: &str) -> (u16, String) {
+        send(&format!("{method} {path} HTTP/1.1\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len()))
+    }
+
+    const LOCAL: &str = "Host: 127.0.0.1:9123\r\n";
+    const JSON: &str = "Host: localhost:9123\r\nOrigin: chrome-extension://abc\r\nContent-Type: application/json\r\n";
+
+    #[test]
+    fn song_round_trip() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let body = r#"{"title":"T","artists":["A","B"],"duration_ms":5000,"position_ms":1000}"#;
+        assert_eq!(request("POST", "/v1/spotify", JSON, body).0, 204);
+        assert_eq!(song().unwrap().artist(), "A, B");
+        let (status, got) = request("GET", "/v1/spotify", LOCAL, "");
+        assert_eq!(status, 200);
+        let got: SongUpdate = serde_json::from_str(&got).unwrap();
+        assert_eq!((got.title.as_str(), got.position_ms), ("T", Some(1000)));
+
+        assert_eq!(request("DELETE", "/v1/spotify", LOCAL, "").0, 204);
+        assert!(song().is_none());
+        assert_eq!(request("GET", "/v1/spotify", LOCAL, "").1, "null");
+    }
+
+    #[test]
+    fn refuses_web_pages() {
+        let status = |headers: &str| request("GET", "/v1/status", headers, "").0;
+        assert_eq!(status(LOCAL), 200);
+        assert_eq!(status("Host: 127.0.0.1:9123\r\nOrigin: moz-extension://abc\r\n"), 200);
+        assert_eq!(status("Host: 127.0.0.1:9123\r\nOrigin: https://example.com\r\n"), 403);
+        assert_eq!(status("Host: example.com:9123\r\n"), 403);
+        assert_eq!(status(""), 403);
+    }
+
+    #[test]
+    fn rejects_bad_requests() {
+        assert_eq!(request("POST", "/v1/spotify", LOCAL, "{}").0, 415);
+        assert_eq!(request("POST", "/v1/spotify", JSON, "not json").0, 400);
+        assert_eq!(request("PUT", "/v1/spotify", LOCAL, "").0, 405);
+        assert_eq!(request("GET", "/nope", LOCAL, "").0, 404);
+        assert_eq!(send(&format!("POST /v1/spotify HTTP/1.1\r\n{JSON}Content-Length: {}\r\n\r\n", MAX_BODY + 1)).0, 400);
+    }
+
+    #[test]
+    fn position_advances_only_while_playing() {
+        let at = |playing, position_ms| Song {
+            update: SongUpdate { playing, position_ms, duration_ms: Some(10_000), ..Default::default() },
+            received_at: Instant::now() - Duration::from_secs(2),
+        };
+        assert_eq!(at(false, Some(1000)).position_ms(), Some(1000));
+        assert!(at(true, Some(1000)).position_ms().unwrap() >= 3000);
+        assert_eq!(at(true, Some(9_500)).position_ms(), Some(10_000));
+        assert_eq!(at(true, None).position_ms(), None);
+    }
+}

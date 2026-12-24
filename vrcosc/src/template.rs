@@ -289,6 +289,7 @@ mod tests {
 
     #[test]
     fn song_helpers() {
+        let _guard = api::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(fmt_ms(83_000), "1:23");
         assert_eq!(fmt_ms(3_723_000), "1:02:03");
         assert_eq!(progress_bar(0, 100, 5), "●────");
@@ -297,6 +298,43 @@ mod tests {
         // No song in tests: song variables are empty, unknown widths stay as written.
         assert_eq!(render("[{{CurrentSong}}]"), "[]");
         assert_eq!(render("{{SongBar|x}}"), "{{SongBar|x}}");
+    }
+
+    #[test]
+    fn song_variables() {
+        let _guard = api::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        api::set_test_song(Some(api::SongUpdate {
+            title: "Title".into(),
+            artists: vec!["A".into(), "B".into()],
+            duration_ms: Some(200_000),
+            position_ms: Some(50_000),
+            ..Default::default()
+        }));
+        let r = render("{{CurrentSong}} {{SongElapsed}}/{{SongLength}} -{{SongRemaining}} {{SongProgress}}% {{SongBar|5}} {{SongStatus}}[{{Album}}]");
+        api::set_test_song(None);
+        assert_eq!(r, "A, B – Title 0:50/3:20 -2:30 25% ━●─── ⏸[]");
+    }
+
+    #[test]
+    fn stat_formatting() {
+        const GB: u64 = 1024 * 1024 * 1024;
+        let s = sysstats::Snapshot { ram_used: 12 * GB, ram_total: 32 * GB, uptime: Some(11_520), ..Default::default() };
+        let stat = |name| live_stat(name, &s).unwrap();
+        assert_eq!(stat("RAMUsed"), "12.0");
+        assert_eq!(stat("RAMPercent"), "38");
+        assert_eq!(stat("SwapPercent"), "0");
+        assert_eq!(stat("Uptime"), "3h 12m");
+        assert_eq!(stat("CPUTemp"), NA);
+        assert_eq!(stat("GPUName"), NA);
+        assert_eq!(fmt_duration(90_000), "1d 1h");
+    }
+
+    /// Every variable offered in the UI must resolve to something.
+    #[test]
+    fn listed_variables_resolve() {
+        for v in VARIABLES {
+            assert!(lookup(v.name).is_some(), "{}", v.name);
+        }
     }
 
     #[test]
