@@ -8,9 +8,9 @@ btleplug = { version = "0.13.7", default-features = false }
 chrono = "0.4.45"
 chrono-tz = "0.10.4"
 dirs = "7.0.0"
-eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "system_fonts"] }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "system_fonts"] }
 emojis = "0.9.1"
-epaint = { version = "0.37", default-features = false, features = ["color_fonts"] }
+epaint = { version = "0.38", default-features = false, features = ["color_fonts"] }
 futures-util = { version = "0.3.34", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
