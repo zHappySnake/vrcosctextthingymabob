@@ -1,9 +1,11 @@
-use crate::{api, heart, slimevr, weather};
-use crate::emoji::{self, EmojiPicker};
-use crate::model::{MAX_CHARS, MAX_LINES, MIN_CLIP, SaveFile, Shared};
-use crate::template::{self, VARIABLES};
-use crate::timeline::{Timeline, format_time};
-use eframe::egui::{self, Color32, RichText};
+//! Main window: puts the stage, loop, editor and menus together, plus shortcuts, undo and autosave.
+
+use crate::editor::{self, Editor};
+use crate::model::{Clip, MIN_LENGTH, Project, SaveFile, Shared};
+use crate::palette::Palette;
+use crate::timeline::{NEW_CLIP_LEN, Timeline};
+use crate::{heart, stage, template, theme, weather};
+use eframe::egui::{self, Frame, Margin, Popup, util::undoer::Undoer};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -14,7 +16,9 @@ pub struct App {
     save_path: Option<PathBuf>,
     last_saved: String,
     last_save_check: Instant,
-    emoji: EmojiPicker,
+    editor: Editor,
+    palette: Palette,
+    history: Undoer<Project>,
     /// Location text and when it last changed, so typing doesn't geocode every prefix.
     weather_edit: (String, Instant),
 }
@@ -42,7 +46,9 @@ impl App {
             save_path: save_path(),
             last_saved,
             last_save_check: Instant::now(),
-            emoji: EmojiPicker::default(),
+            editor: Editor::default(),
+            palette: Palette::default(),
+            history: Undoer::default(),
             weather_edit: (String::new(), Instant::now()),
         }
     }
@@ -65,6 +71,93 @@ impl App {
             if std::fs::write(&tmp, &json).is_ok() && std::fs::rename(&tmp, path).is_ok() {
                 self.last_saved = json;
             }
+        }
+    }
+}
+
+impl App {
+    /// Everything that isn't needed all the time.
+    fn menu(&mut self, ui: &mut egui::Ui, s: &mut Shared, pos: f64) {
+        self.loop_items(ui, s, pos);
+        ui.separator();
+        ui.checkbox(&mut s.settings.enabled, "Send to VRChat")
+            .on_hover_text("Turn off to try the loop out without anyone seeing it.");
+        ui.collapsing("Connection", |ui| stage::connection_settings(ui, &mut s.settings));
+    }
+
+    fn loop_items(&mut self, ui: &mut egui::Ui, s: &mut Shared, pos: f64) {
+        let project = &mut s.project;
+        if theme::menu_item(ui, true, "Add message", "") {
+            self.add(project, pos);
+        }
+        if theme::menu_item(ui, self.history.has_undo(project), "Undo", "Ctrl+Z") {
+            self.undo(project);
+        }
+        if theme::menu_item(ui, self.history.has_redo(project), "Redo", "Ctrl+Shift+Z") {
+            self.redo(project);
+        }
+        if theme::menu_item(ui, true, "Back to the start", "Home") {
+            s.playback.seek(0.0);
+        }
+        if theme::menu_item(ui, !self.timeline.fit, "Show whole loop", "Ctrl+scroll") {
+            self.timeline.fit = true;
+        }
+        ui.horizontal(|ui| {
+            ui.add_space(ui.spacing().button_padding.x);
+            ui.label("Loop length");
+            let shortest = project.last_end().max(MIN_LENGTH);
+            ui.add(egui::DragValue::new(&mut project.length).range(shortest..=3600.0).speed(0.25).max_decimals(2).suffix(" s"));
+        });
+    }
+
+    fn act(&mut self, ctx: &egui::Context, project: &mut Project, action: Option<editor::Action>) {
+        match action {
+            Some(editor::Action::Delete) => self.delete(project),
+            Some(editor::Action::Duplicate) => self.duplicate(project),
+            Some(editor::Action::Optional) => {
+                if let Some(id) = self.timeline.selected {
+                    self.editor.make_optional(ctx, project, id);
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn undo(&mut self, project: &mut Project) {
+        if let Some(p) = self.history.undo(project).cloned() {
+            self.restore(project, p);
+        }
+    }
+
+    fn redo(&mut self, project: &mut Project) {
+        if let Some(p) = self.history.redo(project).cloned() {
+            self.restore(project, p);
+        }
+    }
+
+    /// Go to another state of the project and select the message that changed.
+    fn restore(&mut self, project: &mut Project, to: Project) {
+        if let Some(c) = to.clips.iter().find(|c| project.get(c.id) != Some(*c)) {
+            self.timeline.selected = Some(c.id);
+        }
+        *project = to;
+    }
+
+    fn add(&mut self, project: &mut Project, pos: f64) {
+        let near = (pos * 4.0).ceil() / 4.0;
+        self.timeline.selected = Some(project.add_clip_near(0, near, NEW_CLIP_LEN, String::new()));
+        self.editor.focus = true;
+    }
+
+    fn duplicate(&mut self, project: &mut Project) {
+        if let Some(c) = self.timeline.selected.and_then(|id| project.get(id)).cloned() {
+            self.timeline.selected = Some(project.add_clip_near(c.layer, c.end(), c.duration, c.text));
+        }
+    }
+
+    fn delete(&mut self, project: &mut Project) {
+        if let Some(id) = self.timeline.selected.take() {
+            project.remove(id);
         }
     }
 }
@@ -95,310 +188,84 @@ impl eframe::App for App {
 
         // ---- Keyboard shortcuts (only when not typing) ----
         if !ctx.egui_wants_keyboard_input() {
+            let command = |key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key));
+            let redo = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z));
+            if redo || command(egui::Key::Y) {
+                self.redo(&mut s.project);
+            }
+            if command(egui::Key::Z) {
+                self.undo(&mut s.project);
+            }
+            if command(egui::Key::D) {
+                self.duplicate(&mut s.project);
+            }
             if ctx.input(|i| i.key_pressed(egui::Key::Space)) {
                 let playing = !s.playback.playing;
                 s.playback.set_playing(playing, s.project.length);
             }
             if ctx.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)) {
-                if let Some(id) = self.timeline.selected.take() {
-                    s.project.remove(id);
-                }
+                self.delete(&mut s.project);
             }
             if ctx.input(|i| i.key_pressed(egui::Key::Home)) {
                 s.playback.seek(0.0);
             }
         }
 
-        // ---- Transport bar ----
-        egui::Panel::top("transport").show(ui, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let label = if s.playback.playing { "Pause" } else { "Play" };
-                if ui.button(RichText::new(label).size(15.0)).on_hover_text("Space").clicked() {
-                    let playing = !s.playback.playing;
-                    s.playback.set_playing(playing, s.project.length);
-                }
-                if ui.button("Restart").on_hover_text("Back to start (Home)").clicked() {
-                    s.playback.seek(0.0);
-                }
-                ui.label(
-                    RichText::new(format!("{} / {}", format_time(pos), format_time(s.project.length)))
-                        .monospace()
-                        .size(15.0),
-                );
-                ui.separator();
-                ui.label("Loop length");
-                let min_len = s.project.last_end().max(crate::model::MIN_LENGTH);
-                ui.add(
-                    egui::DragValue::new(&mut s.project.length)
-                        .range(min_len..=3600.0)
-                        .speed(0.25)
-                        .suffix(" s"),
-                );
-                ui.separator();
-                ui.checkbox(&mut s.settings.enabled, "Send OSC");
+        let height = ui.available_height();
+        let stage = egui::Panel::top("stage").exact_size((height * 0.36).clamp(150.0, 300.0));
+        let menu = stage.frame(Frame::new()).show_separator_line(false).show(ui, |ui| stage::show(ui, s, pos)).inner;
+        theme::menu(Popup::from_toggle_button_response(&menu)).show(|ui| self.menu(ui, s, pos));
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (dot, text) = if let Some(err) = &s.status.error {
-                        (Color32::from_rgb(235, 70, 70), format!("Error: {err}"))
-                    } else if !s.settings.enabled {
-                        (Color32::GRAY, "OSC off".to_owned())
-                    } else if !s.playback.playing {
-                        (Color32::GRAY, "Paused, bubble cleared".to_owned())
-                    } else {
-                        let ago = s.status.last_sent_at.map(|t| t.elapsed().as_secs_f32());
-                        (
-                            Color32::from_rgb(90, 200, 120),
-                            match ago {
-                                Some(a) => format!("Sending to {} · last {a:.0}s ago", s.settings.target()),
-                                None => format!("Sending to {}", s.settings.target()),
-                            },
-                        )
-                    };
-                    ui.label(RichText::new(text).small());
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                    ui.painter().circle_filled(r.center(), 4.5, dot);
-                });
-            });
-            ui.add_space(4.0);
-        });
-
-        // ---- Timeline ----
-        egui::Panel::bottom("timeline").resizable(false).show(ui, |ui| {
-            ui.add_space(6.0);
+        // ---- The loop ----
+        let frame = Frame::new().fill(theme::GROUND).inner_margin(Margin { left: 18, right: 18, top: 4, bottom: 4 });
+        let before = self.timeline.selected;
+        egui::Panel::top("loop").frame(frame).show_separator_line(false).show(ui, |ui| {
             let out = self.timeline.show(ui, &mut s.project, pos);
             if let Some(t) = out.seek {
                 s.playback.seek(t);
             }
-            ui.label(
-                RichText::new(
-                    "Double-click empty space to add a clip · drag clips or their edges · \
-                     the top layer wins, the bottom one shows where it's empty · \
-                     drag the ruler to scrub · drag the yellow marker for loop length · \
-                     scroll to pan · Ctrl+scroll to zoom · Shift to disable snapping",
-                )
-                .small()
-                .weak(),
-            );
-            ui.add_space(4.0);
-        });
-
-        // ---- Right: preview + settings ----
-        egui::Panel::right("side").default_size(280.0).resizable(true).show(ui, |ui| {
-            ui.add_space(6.0);
-            ui.heading("Bubble preview");
-            let live = template::render_layers(&s.project.texts_at(pos));
-            egui::Frame::new()
-                .fill(Color32::from_rgb(30, 34, 40))
-                .corner_radius(10.0)
-                .inner_margin(10.0)
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.set_min_height(60.0);
-                    if live.is_empty() {
-                        ui.label(RichText::new("(empty: nothing to show at playhead)").italics().color(Color32::GRAY));
-                    } else {
-                        ui.label(RichText::new(&live).color(Color32::WHITE).size(15.0));
-                    }
-                });
-
-            ui.add_space(6.0);
-            let (spotify, color) = match (api::listening(), api::song()) {
-                (Some(Err(e)), _) => (format!("Spotify API off: {e}"), Color32::from_rgb(235, 150, 60)),
-                (None, _) => ("Spotify API starting…".to_string(), ui.visuals().weak_text_color()),
-                (_, Some(song)) => {
-                    let state = if song.update.playing { "▶" } else { "⏸" };
-                    (format!("Spotify {state} {} – {}", song.artist(), song.update.title), Color32::from_rgb(120, 200, 130))
+            self.editor.focus |= out.added;
+            theme::menu(Popup::context_menu(&out.response)).show(|ui| match self.timeline.menu_clip {
+                Some(id) => {
+                    let action = editor::options(ui, &mut s.project, id);
+                    self.act(&ctx, &mut s.project, action);
                 }
-                (_, None) => (
-                    format!("Spotify: waiting for the extension (127.0.0.1:{})", api::PORT),
-                    ui.visuals().weak_text_color(),
-                ),
-            };
-            ui.add(egui::Label::new(RichText::new(spotify).small().color(color)).truncate());
-            let (slime, color) = match slimevr::trackers() {
-                Some(t) => {
-                    let battery = t.battery.map(|b| format!(", {b}% average charge")).unwrap_or_default();
-                    (format!("SlimeVR: {}/{} trackers active{battery}", t.active, t.total), Color32::from_rgb(120, 200, 130))
-                }
-                None => ("SlimeVR: waiting for the server".to_string(), ui.visuals().weak_text_color()),
-            };
-            ui.add(egui::Label::new(RichText::new(slime).small().color(color)).truncate());
-
-            ui.add_space(12.0);
-            egui::CollapsingHeader::new("OSC settings").default_open(false).show(ui, |ui| {
-                egui::Grid::new("settings").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
-                    ui.label("Host");
-                    ui.text_edit_singleline(&mut s.settings.host);
-                    ui.end_row();
-                    ui.label("Port");
-                    ui.add(egui::DragValue::new(&mut s.settings.port).range(1..=65535));
-                    ui.end_row();
-                    ui.label("Min interval");
-                    ui.add(egui::DragValue::new(&mut s.settings.min_interval).range(1.0..=30.0).speed(0.1).suffix(" s"))
-                        .on_hover_text("Minimum gap between messages. VRChat rate-limits faster updates.");
-                    ui.end_row();
-                    ui.label("Keepalive");
-                    ui.add(egui::DragValue::new(&mut s.settings.keepalive).range(2.0..=60.0).speed(0.5).suffix(" s"))
-                        .on_hover_text("Re-send the current text this often so the bubble doesn't fade.");
-                    ui.end_row();
-                });
-                ui.checkbox(&mut s.settings.notify_sound, "Play notification sound on change");
-            });
-
-            ui.add_space(8.0);
-            egui::CollapsingHeader::new("Weather").default_open(false).show(ui, |ui| {
-                egui::Grid::new("weather").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
-                    ui.label("Location");
-                    ui.add(egui::TextEdit::singleline(&mut s.settings.weather_location).hint_text("Berlin, or Paris, US"))
-                        .on_hover_text("City name, \"City, country\" or \"latitude, longitude\". Used by {{Weather}}, {{Temp}} and the rest.");
-                    ui.end_row();
-                    ui.label("Units");
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut s.settings.weather_units, weather::Units::Metric, "°C, km/h");
-                        ui.selectable_value(&mut s.settings.weather_units, weather::Units::Imperial, "°F, mph");
-                    });
-                    ui.end_row();
-                });
-                let (msg, color) = match weather::get(None) {
-                    None => ("Set a location to use the weather variables.".to_string(), ui.visuals().weak_text_color()),
-                    Some(weather::Entry::Loading) => ("Fetching…".to_string(), ui.visuals().weak_text_color()),
-                    Some(weather::Entry::Ready(w)) => {
-                        let (cond, icon) = weather::describe(w.code, w.is_day);
-                        (format!("{icon} {}: {cond}, {}", w.place, weather::temp(w.temp_c, s.settings.weather_units)), Color32::from_rgb(120, 200, 130))
-                    }
-                    Some(weather::Entry::Failed(e)) => (e, Color32::from_rgb(235, 150, 60)),
-                };
-                ui.add(egui::Label::new(RichText::new(msg).small().color(color)).wrap());
-                ui.label(RichText::new("Data by Open-Meteo.com, refreshed every 10 minutes.").small().weak());
-            });
-
-            ui.add_space(8.0);
-            egui::CollapsingHeader::new("Heart rate").default_open(false).show(ui, |ui| {
-                if ui
-                    .checkbox(&mut s.settings.heart_rate, "Receive over Bluetooth")
-                    .on_hover_text("Connects to the first Bluetooth heart rate sensor in range. Used by {{Heartbeat}}.")
-                    .changed()
-                {
-                    heart::set_enabled(s.settings.heart_rate);
-                }
-                let green = Color32::from_rgb(120, 200, 130);
-                let weak = ui.visuals().weak_text_color();
-                let (msg, color) = match heart::status() {
-                    heart::Status::Off => ("Off".to_string(), weak),
-                    heart::Status::Searching => ("Searching… Start broadcasting in HeartCast on your iPhone.".to_string(), weak),
-                    heart::Status::Connecting(name) => (format!("Connecting to {name}…"), weak),
-                    heart::Status::Connected(name) => match heart::bpm() {
-                        Some(bpm) => (format!("❤ {bpm} bpm from {name}"), green),
-                        None => (format!("Connected to {name}, waiting for a reading…"), weak),
-                    },
-                    heart::Status::Failed(e) => (e, Color32::from_rgb(235, 150, 60)),
-                };
-                ui.add(egui::Label::new(RichText::new(msg).small().color(color)).wrap());
-            });
-
-            ui.add_space(8.0);
-            egui::CollapsingHeader::new("Variables").default_open(true).show(ui, |ui| {
-                for v in VARIABLES {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("{{{{{}}}}}", v.name)).monospace());
-                        ui.label(RichText::new(v.description).small().weak());
-                    });
-                }
+                None => self.loop_items(ui, s, pos),
             });
         });
 
-        // ---- Center: clip editor ----
-        egui::CentralPanel::default().show(ui, |ui| {
-            let sel = self.timeline.selected.filter(|id| s.project.get(*id).is_some());
-            self.timeline.selected = sel;
-            let Some(id) = sel else {
-                ui.centered_and_justified(|ui| {
-                    ui.label(RichText::new("Select a clip on the timeline to edit it,\nor double-click empty space to add one.").weak());
-                });
+        // There is always something to edit: what you picked, else what's nearest the playhead.
+        if self.timeline.selected.is_none_or(|id| s.project.get(id).is_none()) {
+            let distance = |c: &Clip| (c.start - pos).max(pos - c.end()).max(0.0);
+            let nearest = s.project.clips.iter().min_by(|a, b| distance(a).total_cmp(&distance(b)));
+            self.timeline.selected = nearest.map(|c| c.id);
+        }
+        // While stopped, the preview follows what you pick.
+        if self.timeline.selected != before
+            && before.is_some()
+            && !s.playback.playing
+            && let Some(c) = self.timeline.selected.and_then(|id| s.project.get(id))
+            && !(c.start..c.end()).contains(&pos)
+        {
+            s.playback.seek(c.start);
+        }
+
+        // ---- Writing ----
+        let frame = Frame::new().fill(theme::GROUND).inner_margin(Margin { left: 18, right: 18, top: 8, bottom: 10 });
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+            let Some(id) = self.timeline.selected else {
+                if ui.button("Add a message").clicked() {
+                    self.add(&mut s.project, pos);
+                }
                 return;
             };
-            let (lo, hi) = s.project.neighbour_bounds(id);
-            let project_len = s.project.length;
-            let clip = s.project.get_mut(id).unwrap();
-
-            ui.horizontal(|ui| {
-                ui.heading("Clip");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Delete clip").clicked() {
-                        self.timeline.selected = None;
-                    }
-                });
-            });
-            let deleted = self.timeline.selected.is_none();
-
-            ui.horizontal(|ui| {
-                ui.label("Start");
-                let mut start = clip.start;
-                if ui.add(egui::DragValue::new(&mut start).range(lo..=(hi - clip.duration).max(lo)).speed(0.05).suffix(" s")).changed() {
-                    clip.start = start;
-                }
-                ui.label("Duration");
-                let max_dur = (hi.min(project_len) - clip.start).max(MIN_CLIP);
-                ui.add(egui::DragValue::new(&mut clip.duration).range(MIN_CLIP..=max_dur).speed(0.05).suffix(" s"));
-            });
-
-            let text_id = ui.make_persistent_id(("clip_text", id));
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Insert:").small());
-                let label = if self.emoji.open { "😀 Emoji ▲" } else { "😀 Emoji ▼" };
-                if ui.small_button(label).on_hover_text("Show or hide the emoji picker").clicked() {
-                    self.emoji.open = !self.emoji.open;
-                }
-                if ui
-                    .small_button("[[ ]] Optional")
-                    .on_hover_text("Hide this part while a variable inside has no data, e.g. [[❤ {{Heartbeat}} bpm]]. Wraps the selected text.")
-                    .clicked()
-                {
-                    emoji::wrap_selection(ui.ctx(), text_id, &mut clip.text, "[[", "]]");
-                }
-                for v in VARIABLES {
-                    if ui.small_button(v.name).on_hover_text(v.description).clicked() {
-                        emoji::insert_at_cursor(ui.ctx(), text_id, &mut clip.text, &format!("{{{{{}}}}}", v.name));
-                    }
-                }
-            });
-
-            ui.add(
-                egui::TextEdit::multiline(&mut clip.text)
-                    .id(text_id)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(5)
-                    .hint_text("Bubble text. Use {{Variables}} and [[optional parts]]."),
-            );
-
-            if self.emoji.open
-                && let Some(e) = self.emoji.show(ui)
-            {
-                emoji::insert_at_cursor(ui.ctx(), text_id, &mut clip.text, e);
-            }
-
-            let rendered = template::render(&clip.text);
-            let chars = rendered.chars().count();
-            let lines = rendered.lines().count();
-            let over = chars > MAX_CHARS || lines > MAX_LINES;
-            ui.label(
-                RichText::new(format!("{chars}/{MAX_CHARS} chars · {lines}/{MAX_LINES} lines (after variables)"))
-                    .small()
-                    .color(if over { Color32::from_rgb(235, 150, 60) } else { ui.visuals().weak_text_color() }),
-            );
-            if over {
-                ui.label(RichText::new("Text past the limit will be cut off in VRChat.").small().color(Color32::from_rgb(235, 150, 60)));
-            }
-
-            if deleted {
-                s.project.remove(id);
-            } else {
-                s.project.sort();
-            }
+            let on_stage = template::render_layers(&s.project.texts_at(pos));
+            let action = self.editor.show(ui, &mut s.project, &mut s.settings, &mut self.palette, id, &on_stage);
+            self.act(&ctx, &mut s.project, action);
+            s.project.sort();
         });
 
+        self.history.feed_state(ctx.input(|i| i.time), &s.project);
         drop(guard);
         self.autosave(false);
 
