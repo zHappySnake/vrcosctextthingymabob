@@ -1,15 +1,16 @@
-//! Single-track timeline: drag clips to move, drag edges to resize, drag the ruler to scrub,
+//! Layered timeline: drag clips to move them in time or to another layer, drag edges to resize, drag the ruler to scrub,
 //! drag the loop marker to change length, double-click empty space to add a clip.
 //! Scroll to pan, Ctrl+scroll to zoom, hold Shift to disable snapping.
 
-use crate::model::{MIN_CLIP, MIN_LENGTH, Project};
+use crate::model::{LAYERS, MIN_CLIP, MIN_LENGTH, Project};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, StrokeKind,
     Vec2, ecolor::Hsva,
 };
 
 const RULER_H: f32 = 24.0;
-const TRACK_H: f32 = 64.0;
+/// Height of one layer.
+const LAYER_H: f32 = 48.0;
 const EDGE_PX: f32 = 7.0;
 const SNAP: f64 = 0.25;
 const NEW_CLIP_LEN: f64 = 5.0;
@@ -66,12 +67,16 @@ impl Timeline {
         let mut out = Output { seek: None, changed: false };
         let width = ui.available_width();
         let (rect, resp) =
-            ui.allocate_exact_size(Vec2::new(width, RULER_H + TRACK_H), Sense::click_and_drag());
+            ui.allocate_exact_size(Vec2::new(width, RULER_H + LAYER_H * LAYERS as f32), Sense::click_and_drag());
         let ruler = Rect::from_min_size(rect.min, Vec2::new(width, RULER_H));
         let track = Rect::from_min_max(Pos2::new(rect.min.x, ruler.max.y), rect.max);
 
         let x_of = |t: f64, scroll: f64, pps: f32| rect.min.x + ((t - scroll) as f32) * pps;
         let t_of = |x: f32, scroll: f64, pps: f32| scroll + ((x - rect.min.x) / pps) as f64;
+
+        // The top layer is drawn first.
+        let layer_top = |layer: usize| track.min.y + (LAYERS - 1).saturating_sub(layer) as f32 * LAYER_H;
+        let layer_at = |y: f32| LAYERS - 1 - (((y - track.min.y) / LAYER_H).max(0.0) as usize).min(LAYERS - 1);
 
         // ---- Pan & zoom ----
         if resp.hovered() {
@@ -107,7 +112,7 @@ impl Timeline {
                 return None;
             }
             let t = t_of(p.x, scroll, pps);
-            for c in &project.clips {
+            for c in project.clips.iter().filter(|c| c.layer == layer_at(p.y)) {
                 let (x0, x1) = (x_of(c.start, scroll, pps), x_of(c.end(), scroll, pps));
                 if p.x < x0 - 1.0 || p.x > x1 + 1.0 {
                     continue;
@@ -167,6 +172,11 @@ impl Timeline {
                         }
                     }
                     (kind, Some(id)) => {
+                        if let DragKind::Move { grab_offset } = kind
+                            && project.get(id).is_some_and(|c| c.layer != layer_at(p.y))
+                        {
+                            out.changed |= project.move_to_layer(id, layer_at(p.y), snap(t - grab_offset));
+                        }
                         let (lo, hi) = project.neighbour_bounds(id);
                         if let Some(c) = project.get_mut(id) {
                             let before = (c.start, c.duration);
@@ -214,11 +224,11 @@ impl Timeline {
         if resp.double_clicked() && hovered_hit.is_none() {
             if let Some(p) = pointer.filter(|p| track.contains(*p)) {
                 let t = snap(t_of(p.x, scroll, pps));
-                if let Some((lo, hi)) = project.gap_at(t) {
+                if let Some((lo, hi)) = project.gap_at(layer_at(p.y), t) {
                     let dur = NEW_CLIP_LEN.min(hi - lo);
                     if dur >= MIN_CLIP {
                         let start = t.clamp(lo, hi - dur);
-                        self.selected = Some(project.add_clip(start, dur, "New clip".into()));
+                        self.selected = Some(project.add_clip(layer_at(p.y), start, dur, "New clip".into()));
                         out.changed = true;
                     }
                 }
@@ -274,11 +284,19 @@ impl Timeline {
             t += minor;
         }
 
+        // Layer names and dividers
+        for layer in 0..LAYERS {
+            let y = layer_top(layer);
+            painter.line_segment([Pos2::new(rect.min.x, y), Pos2::new(rect.max.x, y)], Stroke::new(1.0, Color32::from_white_alpha(20)));
+            let name = if layer == LAYERS - 1 { "Top layer" } else { "Bottom layer" };
+            painter.text(Pos2::new(rect.min.x + 6.0, y + LAYER_H / 2.0), Align2::LEFT_CENTER, name, FontId::proportional(11.0), weak);
+        }
+
         // Clips
         for c in &project.clips {
             let r = Rect::from_min_max(
-                Pos2::new(x_of(c.start, scroll, pps), track.min.y + 6.0),
-                Pos2::new(x_of(c.end(), scroll, pps), track.max.y - 6.0),
+                Pos2::new(x_of(c.start, scroll, pps), layer_top(c.layer) + 4.0),
+                Pos2::new(x_of(c.end(), scroll, pps), layer_top(c.layer) + LAYER_H - 4.0),
             );
             if r.max.x < rect.min.x || r.min.x > rect.max.x {
                 continue;
@@ -341,3 +359,47 @@ impl Timeline {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{Event, Modifiers, PointerButton, RawInput};
+
+    /// Drive the widget with a real drag: pick up a clip and drop it one layer higher.
+    #[test]
+    fn drags_a_clip_to_another_layer() {
+        let ctx = egui::Context::default();
+        let mut timeline = Timeline::default();
+        let mut project = Project { length: 30.0, clips: vec![], next_id: 1 };
+        let id = project.add_clip(0, 0.0, 5.0, "a".into());
+        let mut origin = Pos2::ZERO;
+        let mut time = 0.0;
+        let mut frame = |events: Vec<Event>, project: &mut Project| {
+            time += 0.1;
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 300.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                origin = ui.next_widget_position();
+                timeline.show(ui, project, 0.0);
+            });
+            output.textures_delta.clear();
+            origin
+        };
+        let origin = frame(vec![], &mut project);
+        let row = |from_top: f32| origin.y + RULER_H + LAYER_H * (from_top + 0.5);
+        // 2 s into the clip, at 30 px per second; dropped 10 s later.
+        let (from, to) = (Pos2::new(origin.x + 60.0, row(1.0)), Pos2::new(origin.x + 360.0, row(0.0)));
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        frame(vec![Event::PointerMoved(from)], &mut project);
+        frame(vec![button(from, true)], &mut project);
+        frame(vec![Event::PointerMoved(from.lerp(to, 0.5))], &mut project);
+        frame(vec![Event::PointerMoved(to)], &mut project);
+        frame(vec![button(to, false)], &mut project);
+
+        let c = project.get(id).unwrap();
+        assert_eq!((c.layer, c.start), (1, 10.0));
+    }
+}

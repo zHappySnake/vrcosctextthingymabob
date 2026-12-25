@@ -173,6 +173,7 @@ impl eframe::App for App {
             ui.label(
                 RichText::new(
                     "Double-click empty space to add a clip · drag clips or their edges · \
+                     the top layer wins, the bottom one shows where it's empty · \
                      drag the ruler to scrub · drag the yellow marker for loop length · \
                      scroll to pan · Ctrl+scroll to zoom · Shift to disable snapping",
                 )
@@ -186,11 +187,7 @@ impl eframe::App for App {
         egui::Panel::right("side").default_size(280.0).resizable(true).show(ui, |ui| {
             ui.add_space(6.0);
             ui.heading("Bubble preview");
-            let live = s
-                .project
-                .clip_at(pos)
-                .map(|c| template::clamp_to_chatbox(&template::render(&c.text)))
-                .unwrap_or_default();
+            let live = template::render_layers(&s.project.texts_at(pos));
             egui::Frame::new()
                 .fill(Color32::from_rgb(30, 34, 40))
                 .corner_radius(10.0)
@@ -199,7 +196,7 @@ impl eframe::App for App {
                     ui.set_min_width(ui.available_width());
                     ui.set_min_height(60.0);
                     if live.is_empty() {
-                        ui.label(RichText::new("(empty: no clip at playhead)").italics().color(Color32::GRAY));
+                        ui.label(RichText::new("(empty: nothing to show at playhead)").italics().color(Color32::GRAY));
                     } else {
                         ui.label(RichText::new(&live).color(Color32::WHITE).size(15.0));
                     }

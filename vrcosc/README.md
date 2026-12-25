@@ -13,6 +13,7 @@ Turn on OSC in VRChat (Action Menu → Options → OSC → Enabled). The app sen
 ## Using it
 
 - **Double-click** empty timeline space to add a clip. **Drag** a clip to move it, or drag its **edges** to resize it.
+- The timeline has two **layers**. The top one takes priority; wherever it's empty, the bottom one shows. A clip whose text comes out blank, for example because all its [optional text](#optional-text) is hidden, counts as empty too. Drag a clip up or down to change its layer.
 - Drag the **ruler** to scrub. Drag the **yellow marker** to change the loop length.
 - **Scroll** to pan, **Ctrl+scroll** to zoom, hold **Shift** while dragging to turn off 0.25 s snapping.
 - Click **😀 Emoji** above the clip text to open the emoji picker. Search by name ("cat", "thumbsup") or browse by category; recently used emoji get their own tab. Emoji and variables are inserted at the text cursor. VRChat's chatbox font doesn't have every emoji, so some may show as boxes in game.

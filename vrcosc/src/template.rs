@@ -313,6 +313,12 @@ fn render_variables(template: &str) -> Rendered {
     Rendered { text: out, has_variable, missing }
 }
 
+/// What to show for the clips at one moment, top layer first: the first one that isn't blank
+/// once its variables are filled in.
+pub fn render_layers(templates: &[String]) -> String {
+    templates.iter().map(|t| clamp_to_chatbox(&render(t))).find(|t| !t.trim().is_empty()).unwrap_or_default()
+}
+
 /// Clamp text to VRChat's chatbox limits (144 chars, 9 lines).
 pub fn clamp_to_chatbox(text: &str) -> String {
     let lines: Vec<&str> = text.lines().take(MAX_LINES).collect();
@@ -359,6 +365,16 @@ mod tests {
         // Blank lines written on purpose stay, and so do lines with other text.
         assert_eq!(render("a\n\n[[{{Heartbeat}}]]\nb"), "a\n\nb");
         assert_eq!(render("a [[{{Heartbeat}}]]\nb"), "a \nb");
+    }
+
+    #[test]
+    fn blank_layers_fall_through() {
+        let show = |layers: &[&str]| render_layers(&layers.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(show(&["top", "bottom"]), "top");
+        assert_eq!(show(&["[[{{Heartbeat}} bpm]]", "bottom"]), "bottom");
+        assert_eq!(show(&[" \n", "bottom"]), "bottom");
+        assert_eq!(show(&["", ""]), "");
+        assert_eq!(show(&[]), "");
     }
 
     #[test]
