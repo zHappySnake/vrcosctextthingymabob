@@ -11,7 +11,7 @@ pub const MAX_LINES: usize = 9;
 /// Timeline layers. Higher ones take priority.
 pub const LAYERS: usize = 2;
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Clip {
     pub id: u64,
     /// 0 is the bottom layer, which is also where clips from older project files go.
@@ -28,7 +28,7 @@ impl Clip {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Project {
     /// Loop length in seconds.
     pub length: f64,
@@ -53,6 +53,29 @@ impl Project {
         self.clips.push(Clip { id, layer, start, duration, text });
         self.sort();
         id
+    }
+
+    /// Add a clip in the first free spot on a layer at or after `near`, else anywhere earlier.
+    /// Makes the loop longer when the layer is full.
+    pub fn add_clip_near(&mut self, layer: usize, near: f64, duration: f64, text: String) -> u64 {
+        let mut gaps = Vec::new();
+        let mut from = 0.0;
+        for c in self.clips.iter().filter(|c| c.layer == layer) {
+            gaps.push((from, c.start));
+            from = c.end();
+        }
+        gaps.push((from, self.length));
+
+        let fits = |(lo, hi): (f64, f64)| hi - lo >= MIN_CLIP;
+        let after = gaps.iter().map(|&(lo, hi)| (lo.max(near), hi)).find(|&g| fits(g));
+        let (start, room) = match after.or_else(|| gaps.iter().copied().find(|&g| fits(g))) {
+            Some((lo, hi)) => (lo, hi - lo),
+            None => {
+                self.length = self.length.max(from + duration);
+                (from, duration)
+            }
+        };
+        self.add_clip(layer, start, duration.min(room), text)
     }
 
     pub fn sort(&mut self) {
@@ -146,6 +169,8 @@ pub struct Settings {
     pub weather_units: crate::weather::Units,
     /// Receive heart rate over Bluetooth.
     pub heart_rate: bool,
+    /// The welcome tour was finished or skipped.
+    pub tour_done: bool,
 }
 
 impl Default for Settings {
@@ -160,6 +185,7 @@ impl Default for Settings {
             weather_location: String::new(),
             weather_units: crate::weather::Units::Metric,
             heart_rate: true,
+            tour_done: false,
         }
     }
 }
@@ -247,6 +273,24 @@ mod tests {
         assert_eq!(p.gap_at(0, 7.0), Some((5.0, 10.0)));
         assert_eq!(p.gap_at(0, 20.0), Some((15.0, 30.0)));
         assert_eq!(p.gap_at(0, 2.0), None);
+    }
+
+    #[test]
+    fn new_clips_find_room() {
+        let mut p = proj();
+        let spot = |p: &Project, id| p.get(id).map(|c| (c.start, c.duration)).unwrap();
+        // Inside "a": the gap after it.
+        let id = p.add_clip_near(0, 2.0, 10.0, "c".into());
+        assert_eq!(spot(&p, id), (5.0, 5.0));
+        // In the last gap, from where asked.
+        let id = p.add_clip_near(0, 20.0, 10.0, "d".into());
+        assert_eq!(spot(&p, id), (20.0, 10.0));
+        // Nothing free later: go back to the earlier gap.
+        let id = p.add_clip_near(0, 25.0, 5.0, "e".into());
+        assert_eq!(spot(&p, id), (15.0, 5.0));
+        // Full: the loop grows.
+        let id = p.add_clip_near(0, 0.0, 5.0, "f".into());
+        assert_eq!((spot(&p, id), p.length), ((30.0, 5.0), 35.0));
     }
 
     #[test]

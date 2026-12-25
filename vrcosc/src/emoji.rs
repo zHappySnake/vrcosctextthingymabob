@@ -1,4 +1,4 @@
-//! Emoji picker for the clip editor. Lists every Unicode emoji; VRChat's chatbox font
+//! Emoji grid for the insert panel, and helpers that edit text at the cursor. Lists every Unicode emoji; VRChat's chatbox font
 //! doesn't have all of them, so some may show as boxes in game.
 
 use eframe::egui::{self, RichText};
@@ -7,8 +7,6 @@ use emojis::{Emoji, Group, SkinTone};
 const RECENT_MAX: usize = 24;
 
 pub struct EmojiPicker {
-    pub open: bool,
-    search: String,
     tab: Tab,
     recent: Vec<&'static Emoji>,
 }
@@ -21,7 +19,7 @@ enum Tab {
 
 impl Default for EmojiPicker {
     fn default() -> Self {
-        Self { open: false, search: String::new(), tab: Tab::Group(Group::SmileysAndEmotion), recent: Vec::new() }
+        Self { tab: Tab::Group(Group::SmileysAndEmotion), recent: Vec::new() }
     }
 }
 
@@ -49,59 +47,60 @@ fn matches(e: &Emoji, query: &str) -> bool {
 }
 
 impl EmojiPicker {
-    /// Draws the picker. Returns the emoji the user clicked, if any.
+    /// Browse by category. Returns the emoji the user clicked, if any.
     pub fn show(&mut self, ui: &mut egui::Ui) -> Option<&'static str> {
-        let mut picked = None;
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search emoji").desired_width(180.0));
-                if !self.search.is_empty() && ui.small_button("✖").on_hover_text("Clear search").clicked() {
-                    self.search.clear();
-                }
-                ui.label(RichText::new("Some emoji may show as boxes in VRChat.").small().weak());
-            });
-
-            let query = self.search.trim().to_lowercase();
-            if query.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    if !self.recent.is_empty() {
-                        ui.selectable_value(&mut self.tab, Tab::Recent, RichText::new("🕑").size(18.0))
-                            .on_hover_text("Recently used");
-                    }
-                    for g in Group::iter() {
-                        let (icon, name) = group_label(g);
-                        ui.selectable_value(&mut self.tab, Tab::Group(g), RichText::new(icon).size(18.0))
-                            .on_hover_text(name);
-                    }
-                });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+            ui.spacing_mut().button_padding.x = 6.0;
+            if !self.recent.is_empty() {
+                ui.selectable_value(&mut self.tab, Tab::Recent, "Recent");
             }
-
-            let list: Vec<&'static Emoji> = if !query.is_empty() {
-                emojis::iter().filter(|e| is_base(e) && matches(e, &query)).collect()
-            } else {
-                match self.tab {
-                    Tab::Recent => self.recent.clone(),
-                    Tab::Group(g) => g.emojis().filter(|e| is_base(e)).collect(),
-                }
-            };
-
-            ui.separator();
-            egui::ScrollArea::vertical().max_height(190.0).auto_shrink([false, true]).show(ui, |ui| {
-                if list.is_empty() {
-                    ui.label(RichText::new("No emoji found.").weak());
-                }
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
-                    for e in list {
-                        let btn = egui::Button::new(RichText::new(e.as_str()).size(22.0)).frame(false).min_size(egui::vec2(32.0, 32.0));
-                        if ui.add(btn).on_hover_text(e.name()).clicked() {
-                            picked = Some(e);
-                        }
-                    }
-                });
-            });
+            for g in Group::iter() {
+                let (icon, name) = group_label(g);
+                ui.selectable_value(&mut self.tab, Tab::Group(g), RichText::new(icon).size(17.0)).on_hover_text(name);
+            }
         });
+        ui.label(RichText::new("VRChat's font lacks some of these. They show as boxes there.").small().weak());
+        let list = match self.tab {
+            Tab::Recent => self.recent.clone(),
+            Tab::Group(g) => g.emojis().filter(|e| is_base(e)).collect(),
+        };
+        self.grid(ui, &list)
+    }
+
+    /// Emoji matching a lowercase query.
+    pub fn search(&mut self, ui: &mut egui::Ui, query: &str) -> Option<&'static str> {
+        let list: Vec<_> = emojis::iter().filter(|e| is_base(e) && matches(e, query)).collect();
+        if list.is_empty() {
+            ui.label(RichText::new("No emoji with that name.").small().weak());
+            return None;
+        }
+        self.grid(ui, &list)
+    }
+
+    fn grid(&mut self, ui: &mut egui::Ui, list: &[&'static Emoji]) -> Option<&'static str> {
+        const CELL: f32 = 34.0;
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        ui.spacing_mut().button_padding = egui::Vec2::ZERO;
+        let columns = ((ui.available_width() - 12.0) / CELL).max(1.0) as usize;
+        let mut picked = None;
+        egui::ScrollArea::vertical().id_salt("emoji").auto_shrink([false, false]).show_rows(
+            ui,
+            CELL,
+            list.len().div_ceil(columns),
+            |ui, rows| {
+                for row in list.chunks(columns).skip(rows.start).take(rows.len()) {
+                    ui.horizontal(|ui| {
+                        for e in row {
+                            let button = egui::Button::new(RichText::new(e.as_str()).size(21.0)).frame_when_inactive(false);
+                            if ui.add_sized([CELL, CELL], button).on_hover_text(e.name()).clicked() {
+                                picked = Some(*e);
+                            }
+                        }
+                    });
+                }
+            },
+        );
 
         let e = picked?;
         self.recent.retain(|r| r.as_str() != e.as_str());

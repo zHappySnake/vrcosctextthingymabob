@@ -3,15 +3,20 @@
 
 mod api;
 mod app;
+mod editor;
 mod emoji;
 mod engine;
 mod heart;
 mod model;
 mod osc;
+mod palette;
 mod slimevr;
+mod stage;
 mod sysstats;
 mod template;
+mod theme;
 mod timeline;
+mod tour;
 mod weather;
 
 use eframe::egui;
@@ -34,11 +39,14 @@ fn main() -> eframe::Result {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("VRC Chatbox Timeline")
+            .with_title("vrcosc")
             .with_app_id("vrcosc")
-            .with_inner_size([960.0, 600.0])
-            .with_min_inner_size([640.0, 420.0]),
+            .with_inner_size([900.0, 600.0])
+            .with_min_inner_size([640.0, 500.0]),
         ..Default::default()
     };
-    eframe::run_native("vrcosc", options, Box::new(|_cc| Ok(Box::new(app::App::new(shared)))))
+    eframe::run_native("vrcosc", options, Box::new(|cc| {
+        theme::install(&cc.egui_ctx);
+        Ok(Box::new(app::App::new(shared)))
+    }))
 }
