@@ -8,9 +8,15 @@ pub const MIN_LENGTH: f64 = 2.0;
 pub const MAX_CHARS: usize = 144;
 pub const MAX_LINES: usize = 9;
 
+/// Timeline layers. Higher ones take priority.
+pub const LAYERS: usize = 2;
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Clip {
     pub id: u64,
+    /// 0 is the bottom layer, which is also where clips from older project files go.
+    #[serde(default)]
+    pub layer: usize,
     pub start: f64,
     pub duration: f64,
     pub text: String,
@@ -33,18 +39,18 @@ pub struct Project {
 impl Default for Project {
     fn default() -> Self {
         let mut p = Self { length: 30.0, clips: Vec::new(), next_id: 1 };
-        p.add_clip(0.0, 10.0, "Hello from the timeline!".into());
-        p.add_clip(10.0, 10.0, "It's {{Time}} for me".into());
-        p.add_clip(20.0, 10.0, "Now playing: {{CurrentSong}}".into());
+        p.add_clip(0, 0.0, 10.0, "Hello from the timeline!".into());
+        p.add_clip(0, 10.0, 10.0, "It's {{Time}} for me".into());
+        p.add_clip(0, 20.0, 10.0, "Now playing: {{CurrentSong}}".into());
         p
     }
 }
 
 impl Project {
-    pub fn add_clip(&mut self, start: f64, duration: f64, text: String) -> u64 {
+    pub fn add_clip(&mut self, layer: usize, start: f64, duration: f64, text: String) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        self.clips.push(Clip { id, start, duration, text });
+        self.clips.push(Clip { id, layer, start, duration, text });
         self.sort();
         id
     }
@@ -65,21 +71,40 @@ impl Project {
         self.clips.retain(|c| c.id != id);
     }
 
-    pub fn clip_at(&self, t: f64) -> Option<&Clip> {
-        self.clips.iter().find(|c| t >= c.start && t < c.end())
+    pub fn clip_at(&self, layer: usize, t: f64) -> Option<&Clip> {
+        self.clips.iter().find(|c| c.layer == layer && t >= c.start && t < c.end())
+    }
+
+    /// Texts of the clips at time `t`, top layer first.
+    pub fn texts_at(&self, t: f64) -> Vec<String> {
+        (0..LAYERS).rev().filter_map(|layer| self.clip_at(layer, t)).map(|c| c.text.clone()).collect()
+    }
+
+    /// Move a clip to another layer, starting at `start`. Does nothing if it would overlap there.
+    pub fn move_to_layer(&mut self, id: u64, layer: usize, start: f64) -> bool {
+        let Some(duration) = self.get(id).map(|c| c.duration) else { return false };
+        let start = start.clamp(0.0, (self.length - duration).max(0.0));
+        let end = start + duration;
+        if self.clips.iter().any(|c| c.id != id && c.layer == layer && c.start < end && start < c.end()) {
+            return false;
+        }
+        if let Some(c) = self.get_mut(id) {
+            (c.layer, c.start) = (layer, start);
+        }
+        true
     }
 
     pub fn last_end(&self) -> f64 {
         self.clips.iter().map(Clip::end).fold(0.0, f64::max)
     }
 
-    /// The free range a clip may occupy without overlapping neighbours: (prev_end, next_start).
+    /// The free range a clip may occupy without overlapping neighbours on its layer: (prev_end, next_start).
     pub fn neighbour_bounds(&self, id: u64) -> (f64, f64) {
         let Some(me) = self.get(id) else { return (0.0, self.length) };
         let mut lo: f64 = 0.0;
         let mut hi = self.length;
         for c in &self.clips {
-            if c.id == id {
+            if c.id == id || c.layer != me.layer {
                 continue;
             }
             if c.start < me.start {
@@ -91,13 +116,14 @@ impl Project {
         (lo, hi)
     }
 
-    /// The empty gap containing time `t`, if any.
-    pub fn gap_at(&self, t: f64) -> Option<(f64, f64)> {
-        if t < 0.0 || t >= self.length || self.clip_at(t).is_some() {
+    /// The empty gap on a layer containing time `t`, if any.
+    pub fn gap_at(&self, layer: usize, t: f64) -> Option<(f64, f64)> {
+        if t < 0.0 || t >= self.length || self.clip_at(layer, t).is_some() {
             return None;
         }
-        let lo = self.clips.iter().map(Clip::end).filter(|&e| e <= t).fold(0.0, f64::max);
-        let hi = self.clips.iter().map(|c| c.start).filter(|&s| s > t).fold(self.length, f64::min);
+        let clips = || self.clips.iter().filter(|c| c.layer == layer);
+        let lo = clips().map(Clip::end).filter(|&e| e <= t).fold(0.0, f64::max);
+        let hi = clips().map(|c| c.start).filter(|&s| s > t).fold(self.length, f64::min);
         Some((lo, hi))
     }
 }
@@ -208,19 +234,19 @@ mod tests {
 
     fn proj() -> Project {
         let mut p = Project { length: 30.0, clips: vec![], next_id: 1 };
-        p.add_clip(0.0, 5.0, "a".into());
-        p.add_clip(10.0, 5.0, "b".into());
+        p.add_clip(0, 0.0, 5.0, "a".into());
+        p.add_clip(0, 10.0, 5.0, "b".into());
         p
     }
 
     #[test]
     fn clip_lookup_and_gaps() {
         let p = proj();
-        assert_eq!(p.clip_at(2.0).unwrap().text, "a");
-        assert!(p.clip_at(5.0).is_none());
-        assert_eq!(p.gap_at(7.0), Some((5.0, 10.0)));
-        assert_eq!(p.gap_at(20.0), Some((15.0, 30.0)));
-        assert_eq!(p.gap_at(2.0), None);
+        assert_eq!(p.clip_at(0, 2.0).unwrap().text, "a");
+        assert!(p.clip_at(0, 5.0).is_none());
+        assert_eq!(p.gap_at(0, 7.0), Some((5.0, 10.0)));
+        assert_eq!(p.gap_at(0, 20.0), Some((15.0, 30.0)));
+        assert_eq!(p.gap_at(0, 2.0), None);
     }
 
     #[test]
@@ -228,6 +254,31 @@ mod tests {
         let p = proj();
         assert_eq!(p.neighbour_bounds(1), (0.0, 10.0));
         assert_eq!(p.neighbour_bounds(2), (5.0, 30.0));
+    }
+
+    #[test]
+    fn layers_are_independent() {
+        let mut p = proj();
+        let top = p.add_clip(1, 3.0, 9.0, "top".into());
+        assert_eq!(p.texts_at(2.0), ["a"]);
+        assert_eq!(p.texts_at(4.0), ["top", "a"]);
+        assert_eq!(p.texts_at(7.0), ["top"]);
+        assert!(p.texts_at(20.0).is_empty());
+        assert_eq!(p.neighbour_bounds(top), (0.0, 30.0));
+        assert_eq!(p.neighbour_bounds(1), (0.0, 10.0));
+        assert_eq!(p.gap_at(1, 2.0), Some((0.0, 3.0)));
+
+        // Blocked by "b" at 10-15, fine after it, and kept inside the loop.
+        assert!(!p.move_to_layer(top, 0, 5.0));
+        assert_eq!((p.get(top).unwrap().layer, p.get(top).unwrap().start), (1, 3.0));
+        assert!(p.move_to_layer(top, 0, 25.0));
+        assert_eq!((p.get(top).unwrap().layer, p.get(top).unwrap().start), (0, 21.0));
+    }
+
+    #[test]
+    fn clips_without_a_layer_load_at_the_bottom() {
+        let clip: Clip = serde_json::from_str(r#"{"id":1,"start":0.0,"duration":5.0,"text":"a"}"#).unwrap();
+        assert_eq!(clip.layer, 0);
     }
 
     #[test]

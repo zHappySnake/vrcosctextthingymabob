@@ -29,11 +29,10 @@ fn run(shared: Arc<Mutex<Shared>>) {
     loop {
         std::thread::sleep(Duration::from_millis(100));
 
-        let (template_text, settings, active) = {
+        let (templates, settings, active) = {
             let s = shared.lock().unwrap();
             let pos = s.playback.position(s.project.length);
-            let text = s.project.clip_at(pos).map(|c| c.text.clone());
-            (text, s.settings.clone(), s.settings.enabled && s.playback.playing)
+            (s.project.texts_at(pos), s.settings.clone(), s.settings.enabled && s.playback.playing)
         };
 
         // Clear the bubble once when stopping or disabling.
@@ -49,9 +48,7 @@ fn run(shared: Arc<Mutex<Shared>>) {
         }
         was_active = true;
 
-        let text = template_text
-            .map(|t| template::clamp_to_chatbox(&template::render(&t)))
-            .unwrap_or_default();
+        let text = template::render_layers(&templates);
 
         let since = last_at.map(|t| t.elapsed().as_secs_f64()).unwrap_or(f64::INFINITY);
         let changed = last_text.as_deref() != Some(text.as_str());
@@ -84,7 +81,7 @@ mod tests {
     use super::*;
     use std::net::UdpSocket;
 
-    /// Plays a clip against a stand-in for VRChat, then pauses.
+    /// Plays a clip, under one with nothing to show, against a stand-in for VRChat, then pauses.
     #[test]
     fn sends_the_clip_and_clears_on_pause() {
         let vrchat = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -99,7 +96,8 @@ mod tests {
         let mut s = Shared::default();
         s.settings.port = vrchat.local_addr().unwrap().port();
         s.project.clips.clear();
-        s.project.add_clip(0.0, 30.0, "hello".into());
+        s.project.add_clip(0, 0.0, 30.0, "hello".into());
+        s.project.add_clip(1, 0.0, 30.0, "[[{{Heartbeat}} bpm]]".into());
         s.playback.set_playing(true, 30.0);
         let shared = Arc::new(Mutex::new(s));
         spawn(shared.clone());

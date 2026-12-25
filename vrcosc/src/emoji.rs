@@ -129,6 +129,22 @@ pub fn insert_at_cursor(ctx: &egui::Context, id: egui::Id, text: &mut String, s:
     }
 }
 
+/// Put `open` and `close` around the text edit's selection, or around the cursor if nothing is
+/// selected, leaving the cursor before `close`.
+pub fn wrap_selection(ctx: &egui::Context, id: egui::Id, text: &mut String, open: &str, close: &str) {
+    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    let len = text.chars().count();
+    let (a, b) = state.cursor.char_range().map_or((len, len), |r| (r.primary.index.0, r.secondary.index.0));
+    let (start, end) = (a.min(b).min(len), a.max(b).min(len));
+    let byte = |i: usize| text.char_indices().nth(i).map_or(text.len(), |(at, _)| at);
+    let (start_byte, end_byte) = (byte(start), byte(end));
+    text.insert_str(end_byte, close);
+    text.insert_str(start_byte, open);
+    let cursor = egui::text::CCursor::new(end + open.chars().count());
+    state.cursor.set_char_range(Some(egui::text::CCursorRange::one(cursor)));
+    state.store(ctx, id);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,6 +163,26 @@ mod tests {
         insert_at_cursor(&ctx, id, &mut text, "🐱");
         insert_at_cursor(&ctx, id, &mut text, "!");
         assert_eq!(text, "hé🐱!llo😀");
+    }
+
+    #[test]
+    fn wraps_selection_or_cursor() {
+        use egui::text::{CCursor, CCursorRange};
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("wrap");
+        let mut text = String::from("é😀b");
+        // No cursor yet: goes to the end, and typing continues inside.
+        wrap_selection(&ctx, id, &mut text, "[[", "]]");
+        insert_at_cursor(&ctx, id, &mut text, "x");
+        assert_eq!(text, "é😀b[[x]]");
+
+        // Selected backwards.
+        let mut text = String::from("é😀b");
+        let mut st = egui::text_edit::TextEditState::default();
+        st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(2), CCursor::new(1))));
+        st.store(&ctx, id);
+        wrap_selection(&ctx, id, &mut text, "[[", "]]");
+        assert_eq!(text, "é[[😀]]b");
     }
 
     #[test]
