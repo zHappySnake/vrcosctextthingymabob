@@ -1,4 +1,4 @@
-use crate::{api, heart, weather};
+use crate::{api, heart, slimevr, weather};
 use crate::emoji::{self, EmojiPicker};
 use crate::model::{MAX_CHARS, MAX_LINES, MIN_CLIP, SaveFile, Shared};
 use crate::template::{self, VARIABLES};
@@ -219,6 +219,14 @@ impl eframe::App for App {
                 ),
             };
             ui.add(egui::Label::new(RichText::new(spotify).small().color(color)).truncate());
+            let (slime, color) = match slimevr::trackers() {
+                Some(t) => {
+                    let battery = t.battery.map(|b| format!(", {b}% average charge")).unwrap_or_default();
+                    (format!("SlimeVR: {}/{} trackers active{battery}", t.active, t.total), Color32::from_rgb(120, 200, 130))
+                }
+                None => ("SlimeVR: waiting for the server".to_string(), ui.visuals().weak_text_color()),
+            };
+            ui.add(egui::Label::new(RichText::new(slime).small().color(color)).truncate());
 
             ui.add_space(12.0);
             egui::CollapsingHeader::new("OSC settings").default_open(false).show(ui, |ui| {

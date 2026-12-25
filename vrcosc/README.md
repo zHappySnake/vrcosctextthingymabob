@@ -41,6 +41,8 @@ Write `{{Name}}` in a clip. Stats are sampled once a second in the background.
 | `{{Humidity}}`, `{{Wind}}` | `86`, `6 km/h` | Humidity in % |
 | `{{Sunrise}}`, `{{Sunset}}`, `{{WeatherPlace}}` | `07:57`, `15:54`, `Berlin, Germany` | Sun times are local to that place |
 | `{{Heartbeat}}` | `72` | Heart rate in bpm. See [Heart rate](#heart-rate) |
+| `{{TrackerBattery}}` | `78` | Average charge of your active SlimeVR trackers in %. See [SlimeVR trackers](#slimevr-trackers) |
+| `{{TrackersActive}}`, `{{TrackersTotal}}` | `5`, `6` | SlimeVR trackers sending data, and all seen since the server started |
 | `{{Uptime}}` | `3h 12m` | Time since boot |
 | `{{CPU}}`, `{{CPUTemp}}`, `{{CPUName}}` | `23`, `54`, `AMD Ryzen 5 5600X…` | Usage in %, temperature in °C |
 | `{{RAMUsed}}`, `{{RAMFree}}`, `{{RAMTotal}}`, `{{RAMPercent}}` | `12.3`, `19.0`, `31.3`, `39` | GB, except `Percent` |
@@ -73,6 +75,15 @@ The app uses the standard Bluetooth Heart Rate service (`0x180D`), so chest stra
 
 Building on Linux needs the D-Bus development files (`dbus` on Arch, `libdbus-1-dev` on Debian/Ubuntu).
 
+## SlimeVR trackers
+
+Start SlimeVR Server on this computer; the app finds it by itself. For example, `🔋 {{TrackerBattery}}% · {{TrackersActive}}/{{TrackersTotal}} trackers` shows `🔋 78% · 5/6 trackers`.
+
+- An extension counts as its own tracker, as in SlimeVR, but shares its main tracker's battery in the average.
+- A tracker that is asleep, switched off or out of range isn't active. It stays in the total until SlimeVR Server restarts. One that hasn't been switched on since the server started isn't in the total yet.
+- SteamVR headsets, controllers and Vive trackers aren't counted.
+- The variables show `N/A` while SlimeVR Server isn't running. `{{TrackerBattery}}` also does when no active tracker reports its charge.
+
 ## Local API
 
 The app listens on `127.0.0.1:9123` for the browser extension. It only accepts requests from browser extensions or local tools, never from web pages.
@@ -97,6 +108,7 @@ A song the extension stops updating is dropped after 90 seconds. The side panel 
 | `src/api.rs` | Local HTTP API for the browser extension |
 | `src/emoji.rs` | Emoji picker and insert-at-cursor helper |
 | `src/heart.rs` | Bluetooth LE heart rate receiver |
+| `src/slimevr.rs` | SlimeVR Server client for tracker count and battery |
 | `src/weather.rs` | Open-Meteo weather fetcher and cache |
 | `src/sysstats.rs` | Background CPU / RAM / GPU sampler |
 | `src/timeline.rs` | Timeline widget |

@@ -6,7 +6,7 @@ Tools for driving the VRChat chatbox over OSC.
 
 | Project | What it is |
 |---|---|
-| [`vrcosc/`](vrcosc/README.md) | Desktop app (Rust + egui): a looping timeline of chatbox messages with `{{Variables}}` for time, system stats, heart rate and the current song |
+| [`vrcosc/`](vrcosc/README.md) | Desktop app (Rust + egui): a looping timeline of chatbox messages with `{{Variables}}` for time, system stats, heart rate, SlimeVR trackers and the current song |
 | [`spotify-extension/`](spotify-extension/README.md) | Chrome extension that sends what's playing in the Spotify Web Player to the app |
 
 ```
