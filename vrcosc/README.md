@@ -63,6 +63,15 @@ Numbers have no units, to save chatbox characters. Write them yourself, for exam
 
 To add a variable, add a `VarInfo` entry to `VARIABLES` in `src/template.rs` and a match arm in `lookup`, `song_var` or `live_stat`. An unknown variable is sent as written.
 
+## Optional text
+
+Put `[[` and `]]` around text to hide it while a variable inside has no data. `[[❤️ {{Heartbeat}} bpm]]` shows `❤️ 72 bpm`, or nothing at all without a heart rate. The **[[ ]] Optional** button above the clip text wraps the selected text.
+
+- No data means the variable is empty, `N/A` or still loading (`…`). A `0` counts as data.
+- With several variables in one section, all of them need data. Use a section for each to hide them separately: `[[❤️ {{Heartbeat}}]][[ 🔋 {{TrackerBattery}}%]]`.
+- A line that only had hidden sections is removed, so no gap is left.
+- Sections can span lines but can't be nested. Brackets without a known variable inside stay as written.
+
 ## Heart rate
 
 `{{Heartbeat}}` shows your live heart rate over Bluetooth LE, for example `❤️ {{Heartbeat}} bpm`. With an Apple Watch, use the HeartCast app:
@@ -104,7 +113,7 @@ A song the extension stops updating is dropped after 90 seconds. The side panel 
 | `src/osc.rs` | OSC message encoder and UDP sender (no dependencies) |
 | `src/model.rs` | Project, clips, settings, playback clock |
 | `src/engine.rs` | Background OSC send loop |
-| `src/template.rs` | `{{Variable}}` rendering and chatbox limits |
+| `src/template.rs` | `{{Variable}}` and `[[optional]]` rendering, chatbox limits |
 | `src/api.rs` | Local HTTP API for the browser extension |
 | `src/emoji.rs` | Emoji picker and insert-at-cursor helper |
 | `src/heart.rs` | Bluetooth LE heart rate receiver |

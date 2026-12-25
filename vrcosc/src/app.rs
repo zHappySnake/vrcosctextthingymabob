@@ -354,6 +354,13 @@ impl eframe::App for App {
                 if ui.small_button(label).on_hover_text("Show or hide the emoji picker").clicked() {
                     self.emoji.open = !self.emoji.open;
                 }
+                if ui
+                    .small_button("[[ ]] Optional")
+                    .on_hover_text("Hide this part while a variable inside has no data, e.g. [[❤ {{Heartbeat}} bpm]]. Wraps the selected text.")
+                    .clicked()
+                {
+                    emoji::wrap_selection(ui.ctx(), text_id, &mut clip.text, "[[", "]]");
+                }
                 for v in VARIABLES {
                     if ui.small_button(v.name).on_hover_text(v.description).clicked() {
                         emoji::insert_at_cursor(ui.ctx(), text_id, &mut clip.text, &format!("{{{{{}}}}}", v.name));
@@ -366,7 +373,7 @@ impl eframe::App for App {
                     .id(text_id)
                     .desired_width(f32::INFINITY)
                     .desired_rows(5)
-                    .hint_text("Bubble text. Use {{Variables}}."),
+                    .hint_text("Bubble text. Use {{Variables}} and [[optional parts]]."),
             );
 
             if self.emoji.open

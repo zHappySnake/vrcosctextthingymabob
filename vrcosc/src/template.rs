@@ -1,4 +1,5 @@
-//! `{{Variable}}` substitution. Add new variables to `VARIABLES` and `lookup`.
+//! `{{Variable}}` substitution and `[[optional sections]]`. Add new variables to `VARIABLES`
+//! and `lookup`.
 
 use crate::model::{MAX_CHARS, MAX_LINES};
 use crate::{api, heart, slimevr, sysstats, weather};
@@ -60,6 +61,8 @@ pub const VARIABLES: &[VarInfo] = &[
 
 /// Shown for a stat the system doesn't report (no GPU, no temperature sensor, ...).
 const NA: &str = "N/A";
+/// Shown while the first value is still loading.
+const LOADING: &str = "…";
 
 /// Resolve `Name` or `Name|arg`. `None` leaves the `{{placeholder}}` in place.
 fn lookup(expr: &str) -> Option<String> {
@@ -114,7 +117,7 @@ fn stat(name: &str) -> Option<String> {
         "Uptime" | "CPUName" | "GPUName" => v,
         _ if s.unavailable => NA.into(),
         // CPU usage needs two samples; show a placeholder for the first second.
-        _ if !s.ready => "…".into(),
+        _ if !s.ready => LOADING.into(),
         _ => v,
     })
 }
@@ -177,7 +180,7 @@ fn song_var(name: &str) -> Option<String> {
 fn weather_var(name: &str, location: Option<&str>) -> String {
     let w = match weather::get(location) {
         Some(weather::Entry::Ready(w)) => w,
-        Some(weather::Entry::Loading) => return "…".into(),
+        Some(weather::Entry::Loading) => return LOADING.into(),
         _ => return NA.into(),
     };
     let u = weather::units();
@@ -230,7 +233,58 @@ fn fmt_duration(secs: u64) -> String {
     if d > 0 { format!("{d}d {h}h") } else if h > 0 { format!("{h}h {m}m") } else { format!("{m}m") }
 }
 
+/// Fill in variables. `[[sections]]` are left out while a variable inside has no data; a line
+/// left blank by that is removed too.
 pub fn render(template: &str) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some((before, section, after)) = next_section(rest) {
+        out.push_str(&render_variables(before).text);
+        rest = after;
+        let r = render_variables(section);
+        if !r.has_variable {
+            // Not a section, just brackets (or a misspelled variable, which should stay visible).
+            out.push_str("[[");
+            out.push_str(&r.text);
+            out.push_str("]]");
+        } else if !r.missing {
+            out.push_str(&r.text);
+        } else {
+            let line_start = out.rfind('\n').map_or(0, |i| i + 1);
+            let (line_rest, next_line) = match rest.split_once('\n') {
+                Some((line, next)) => (line, Some(next)),
+                None => (rest, None),
+            };
+            if out[line_start..].trim().is_empty() && line_rest.trim().is_empty() {
+                out.truncate(line_start);
+                if next_line.is_none() && out.ends_with('\n') {
+                    out.pop();
+                }
+                rest = next_line.unwrap_or("");
+            }
+        }
+    }
+    out.push_str(&render_variables(rest).text);
+    out
+}
+
+/// Split at the first `[[section]]` into the text before, inside and after it.
+fn next_section(template: &str) -> Option<(&str, &str, &str)> {
+    let (before, rest) = template.split_once("[[")?;
+    let (section, after) = rest.split_once("]]")?;
+    Some((before, section, after))
+}
+
+struct Rendered {
+    text: String,
+    /// Contains at least one known variable.
+    has_variable: bool,
+    /// One of them has no data.
+    missing: bool,
+}
+
+fn render_variables(template: &str) -> Rendered {
+    let (mut has_variable, mut missing) = (false, false);
     let mut out = String::with_capacity(template.len());
     let mut rest = template;
     while let Some(open) = rest.find("{{") {
@@ -240,7 +294,11 @@ pub fn render(template: &str) -> String {
             Some(close) => {
                 let name = after[..close].trim();
                 match lookup(name) {
-                    Some(v) => out.push_str(&v),
+                    Some(v) => {
+                        has_variable = true;
+                        missing |= v.is_empty() || v == NA || v == LOADING;
+                        out.push_str(&v);
+                    }
                     None => out.push_str(&rest[open..open + 2 + close + 2]),
                 }
                 rest = &after[close + 2..];
@@ -252,7 +310,7 @@ pub fn render(template: &str) -> String {
         }
     }
     out.push_str(rest);
-    out
+    Rendered { text: out, has_variable, missing }
 }
 
 /// Clamp text to VRChat's chatbox limits (144 chars, 9 lines).
@@ -276,6 +334,39 @@ mod tests {
     fn substitutes_known() {
         let r = render("[{{ Weekday }}]");
         assert!(!r.contains("{{"), "{r}");
+    }
+
+    /// `{{Heartbeat}}` has no sensor in tests, `{{Weekday}}` always has a value.
+    #[test]
+    fn optional_sections() {
+        let day = render("{{Weekday}}");
+        assert_eq!(render("[[on {{Weekday}}]]!"), format!("on {day}!"));
+        assert_eq!(render("hi[[ ❤️ {{Heartbeat}} bpm]]!"), "hi!");
+        // One missing value hides the whole section.
+        assert_eq!(render("[[{{Weekday}} {{Heartbeat}}]]"), "");
+        assert_eq!(render("[[{{Heartbeat}}]][[{{Weekday}}]]"), day);
+        // Only variables with no data hide it; outside a section nothing changes.
+        assert_eq!(render("{{Heartbeat}}"), NA);
+    }
+
+    #[test]
+    fn hidden_sections_take_their_line_along() {
+        assert_eq!(render("a\n[[{{Heartbeat}}]]\nb"), "a\nb");
+        assert_eq!(render("[[{{Heartbeat}}]]\nb"), "b");
+        assert_eq!(render("a\n[[{{Heartbeat}}]]"), "a");
+        assert_eq!(render("a\n[[{{Heartbeat}}]] [[{{Heartbeat}}]]\nb"), "a\nb");
+        assert_eq!(render("a\n[[x\n{{Heartbeat}}]]\nb"), "a\nb");
+        // Blank lines written on purpose stay, and so do lines with other text.
+        assert_eq!(render("a\n\n[[{{Heartbeat}}]]\nb"), "a\n\nb");
+        assert_eq!(render("a [[{{Heartbeat}}]]\nb"), "a \nb");
+    }
+
+    #[test]
+    fn plain_brackets_stay() {
+        for text in ["[[hi]]", "[[{{Nope}}]]", "[[open", "a ]] b", "[one]", "[[]]"] {
+            assert_eq!(render(text), text);
+        }
+        assert_eq!(render("[[open {{Heartbeat}}"), "[[open N/A");
     }
 
     #[test]
