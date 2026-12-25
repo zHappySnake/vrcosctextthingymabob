@@ -8,24 +8,51 @@ A small native app (Rust + egui) that drives the VRChat chatbox over OSC from a 
 cargo run --release
 ```
 
-Turn on OSC in VRChat (Action Menu → Options → OSC → Enabled). The app sends to `127.0.0.1:9000` by default; you can change this under **OSC settings**.
+Turn on OSC in VRChat (Action Menu → Options → OSC → Enabled). The app sends to `127.0.0.1:9000` by default; you can change this under **Menu → Connection**.
 
 ## Using it
 
-- **Double-click** empty timeline space to add a clip. **Drag** a clip to move it, or drag its **edges** to resize it.
-- The timeline has two **layers**. The top one takes priority; wherever it's empty, the bottom one shows. A clip whose text comes out blank, for example because all its [optional text](#optional-text) is hidden, counts as empty too. Drag a clip up or down to change its layer.
-- Drag the **ruler** to scrub. Drag the **yellow marker** to change the loop length.
-- **Scroll** to pan, **Ctrl+scroll** to zoom, hold **Shift** while dragging to turn off 0.25 s snapping.
-- Click **😀 Emoji** above the clip text to open the emoji picker. Search by name ("cat", "thumbsup") or browse by category; recently used emoji get their own tab. Emoji and variables are inserted at the text cursor. VRChat's chatbox font doesn't have every emoji, so some may show as boxes in game.
-- **Space** plays or pauses, **Home** jumps to the start, **Delete** removes the selected clip.
-- Pausing, unchecking *Send OSC*, or quitting clears the bubble in VRChat.
+From top to bottom, the window shows:
+
+- **The sky**, with the bubble as it is right now. It is lit while messages are going out and dark while they aren't.
+- **The loop**, with every message as it reads right now. Its colour tells where its first live value comes from.
+- **The text** of the message you picked.
+
+Everything else is in a menu:
+
+- **Menu**: add a message, undo and redo, loop length, *Send to VRChat* (turn it off to try a loop out without anyone seeing it) and the OSC connection.
+- **Insert**: every variable with its current value, emoji, and the setup for weather and heart rate.
+- **Options**, or **right-click** a message: exact times, duplicate, delete, and hiding text that has no data.
+
+Working with the loop:
+
+- **Click** empty space to add a message. **Drag** it to move it, or drag its **edges** to resize it.
+- There are two **layers**. The top one covers the bottom one, which is shaded where it's hidden. A message with nothing to say, for example because all its [optional text](#optional-text) is hidden, is drawn as an outline and covers nothing. Drag a message up or down to change its layer.
+- Drag the **ruler** to scrub. Drag the **marker at the end** to change the loop length.
+- **Ctrl+scroll** zooms, **scroll** pans while zoomed in, and **Show whole loop** in the menu zooms back out. Hold **Shift** while dragging to turn off 0.25 s snapping.
+
+Writing a message:
+
+- Type `{{` for a list of variables. Use the arrow keys and **Enter**, or click one. A misspelled variable is underlined.
+- If it gets too long, the part VRChat would cut off is shown crossed out below it.
+- VRChat's chatbox font doesn't have every emoji, so some may show as boxes in game.
+
+| Key | Does |
+|---|---|
+| **Space** | Start or stop |
+| **Home** | Back to the start |
+| **Delete** | Delete the message |
+| **Ctrl+D** | Duplicate it |
+| **Ctrl+Z**, **Ctrl+Shift+Z** | Undo, redo |
+
+Stopping, turning off *Send to VRChat*, or quitting clears the bubble in VRChat.
 
 The project autosaves to `~/.config/vrcosc/project.json`.
 
 ## How sending works
 
-- `/chatbox/input <text> True <notify>` goes out whenever the visible text changes. Messages are throttled to one every *Min interval* (default 1.5 s) because VRChat rate-limits the chatbox, so clips can't be shorter than 1.5 s.
-- The current text is re-sent every *Keepalive* seconds so the bubble doesn't fade.
+- `/chatbox/input <text> True <notify>` goes out whenever the visible text changes. Messages are throttled to one every *Shortest gap* (default 1.5 s) because VRChat rate-limits the chatbox, so clips can't be shorter than 1.5 s.
+- The current text is re-sent at the *Repeat every* interval (default 10 s) so the bubble doesn't fade.
 - Text is cut to VRChat's limits of 144 characters and 9 lines, after variables are filled in.
 - Sending runs on a background thread, so it keeps working while the window is minimized.
 
@@ -37,7 +64,7 @@ Write `{{Name}}` in a clip. Stats are sampled once a second in the background.
 |---|---|---|
 | `{{Time}}`, `{{Time12}}` | `14:05`, `2:05 PM` | Add a zone for another time zone: `{{Time\|Europe/Berlin}}` |
 | `{{Date}}`, `{{Weekday}}` | `2026-11-29`, `Sunday` | Also accept `\|Zone` |
-| `{{Weather}}`, `{{WeatherIcon}}`, `{{Condition}}` | `Overcast, 7°C`, `☁️`, `Overcast` | Set a location under **Weather** in the side panel, or pick one per variable: `{{Temp\|Tokyo}}` |
+| `{{Weather}}`, `{{WeatherIcon}}`, `{{Condition}}` | `Overcast, 7°C`, `☁️`, `Overcast` | Set a location in the **Weather** tab of the Insert menu, or pick one per variable: `{{Temp\|Tokyo}}` |
 | `{{Temp}}`, `{{FeelsLike}}`, `{{TempHigh}}`, `{{TempLow}}` | `7°C`, `4°C`, `7°C`, `1°C` | °C or °F, set in the Weather settings |
 | `{{Humidity}}`, `{{Wind}}` | `86`, `6 km/h` | Humidity in % |
 | `{{Sunrise}}`, `{{Sunset}}`, `{{WeatherPlace}}` | `07:57`, `15:54`, `Berlin, Germany` | Sun times are local to that place |
@@ -58,15 +85,15 @@ Write `{{Name}}` in a clip. Stats are sampled once a second in the background.
 Numbers have no units, to save chatbox characters. Write them yourself, for example `CPU {{CPU}}% · RAM {{RAMUsed}}/{{RAMTotal}} GB`.
 
 - Time zones use IANA names such as `Europe/Berlin`, `America/New_York` or `UTC`. A misspelled zone stays as written so you can spot it.
-- Weather comes from [Open-Meteo](https://open-meteo.com) (free, no key) and refreshes every 10 minutes. A location can be a city (`Berlin`), a city with a country or region to tell places apart (`Paris, US`, `Springfield, Illinois`), or coordinates (`52.52, 13.41`). Weather variables show `…` while loading and `N/A` if the place isn't found; the Weather panel says why.
+- Weather comes from [Open-Meteo](https://open-meteo.com) (free, no key) and refreshes every 10 minutes. A location can be a city (`Berlin`), a city with a country or region to tell places apart (`Paris, US`, `Springfield, Illinois`), or coordinates (`52.52, 13.41`). Weather variables show `…` while loading and `N/A` if the place isn't found; the **Weather** tab of the Insert menu says why.
 - With more than one GPU, the GPU stats use the one with the most VRAM. NVIDIA needs the proprietary driver (NVML); AMD works out of the box.
 - A stat your system doesn't report, like a missing temperature sensor, shows `N/A`.
 
-To add a variable, add a `VarInfo` entry to `VARIABLES` in `src/template.rs` and a match arm in `lookup`, `song_var` or `live_stat`. An unknown variable is sent as written.
+To add a variable, add a `VarInfo` entry with its source to `VARIABLES` in `src/template.rs` and a match arm in `lookup`, `song_var` or `live_stat`. An unknown variable is sent as written.
 
 ## Optional text
 
-Put `[[` and `]]` around text to hide it while a variable inside has no data. `[[❤️ {{Heartbeat}} bpm]]` shows `❤️ 72 bpm`, or nothing at all without a heart rate. The **[[ ]] Optional** button above the clip text wraps the selected text.
+Put `[[` and `]]` around text to hide it while a variable inside has no data. `[[❤️ {{Heartbeat}} bpm]]` shows `❤️ 72 bpm`, or nothing at all without a heart rate. **Hide text if no data** under **Options** wraps the selected text.
 
 - No data means the variable is empty, `N/A` or still loading (`…`). A `0` counts as data.
 - With several variables in one section, all of them need data. Use a section for each to hide them separately: `[[❤️ {{Heartbeat}}]][[ 🔋 {{TrackerBattery}}%]]`.
@@ -79,7 +106,7 @@ Put `[[` and `]]` around text to hide it while a variable inside has no data. `[
 
 1. Make sure Bluetooth is running on this computer. On Linux: `sudo systemctl enable --now bluetooth` (needs `bluez`).
 2. Open HeartCast on the watch and the iPhone and start broadcasting. Keep it open on the iPhone.
-3. Open **Heart rate** in the side panel. It connects by itself, and reconnects if the signal drops.
+3. Open the **Heart rate** tab in the Insert menu. It connects by itself, and reconnects if the signal drops.
 
 The app uses the standard Bluetooth Heart Rate service (`0x180D`), so chest straps and other broadcaster apps work too. It connects to the first sensor it finds. Without a reading for 30 seconds the variable shows `N/A`.
 
@@ -105,7 +132,7 @@ The app listens on `127.0.0.1:9123` for the browser extension. It only accepts r
 | `GET /v1/spotify` | Current song, with the position moved forward to now |
 | `GET /v1/status` | Health check |
 
-A song the extension stops updating is dropped after 90 seconds. The side panel shows whether the extension is connected.
+A song the extension stops updating is dropped after 90 seconds. The **Music** tab of the Insert menu shows whether the extension is connected.
 
 ## Layout
 
@@ -116,10 +143,15 @@ A song the extension stops updating is dropped after 90 seconds. The side panel 
 | `src/engine.rs` | Background OSC send loop |
 | `src/template.rs` | `{{Variable}}` and `[[optional]]` rendering, chatbox limits |
 | `src/api.rs` | Local HTTP API for the browser extension |
-| `src/emoji.rs` | Emoji picker and insert-at-cursor helper |
+| `src/emoji.rs` | Emoji grid and insert-at-cursor helpers |
 | `src/heart.rs` | Bluetooth LE heart rate receiver |
 | `src/slimevr.rs` | SlimeVR Server client for tracker count and battery |
 | `src/weather.rs` | Open-Meteo weather fetcher and cache |
 | `src/sysstats.rs` | Background CPU / RAM / GPU sampler |
 | `src/timeline.rs` | Timeline widget |
-| `src/app.rs` | Main window, clip editor, preview, autosave |
+| `src/stage.rs` | Live bubble, Start and connection settings |
+| `src/editor.rs` | Message text, its options, highlighting and suggestions |
+| `src/palette.rs` | Insert menu: variables, emoji and source setup |
+| `src/theme.rs` | Colours, fonts and widget style |
+| `src/app.rs` | Main window layout, shortcuts, undo, autosave |
+| `fonts/` | Noto Sans, cut down to Latin, Greek and Cyrillic (SIL Open Font License) |
