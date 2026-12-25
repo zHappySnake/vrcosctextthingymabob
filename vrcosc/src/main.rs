@@ -11,6 +11,7 @@ mod osc;
 mod slimevr;
 mod sysstats;
 mod template;
+mod theme;
 mod timeline;
 mod weather;
 
@@ -40,5 +41,8 @@ fn main() -> eframe::Result {
             .with_min_inner_size([640.0, 420.0]),
         ..Default::default()
     };
-    eframe::run_native("vrcosc", options, Box::new(|_cc| Ok(Box::new(app::App::new(shared)))))
+    eframe::run_native("vrcosc", options, Box::new(|cc| {
+        theme::install(&cc.egui_ctx);
+        Ok(Box::new(app::App::new(shared)))
+    }))
 }
