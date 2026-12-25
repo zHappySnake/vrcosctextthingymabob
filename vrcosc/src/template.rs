@@ -3,60 +3,88 @@
 
 use crate::model::{MAX_CHARS, MAX_LINES};
 use crate::{api, heart, slimevr, sysstats, weather};
+use std::ops::Range;
+
+/// Where a variable gets its data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Time,
+    Weather,
+    Music,
+    Heart,
+    Trackers,
+    Computer,
+}
+
+impl Source {
+    pub const ALL: [Self; 6] = [Self::Time, Self::Weather, Self::Music, Self::Heart, Self::Trackers, Self::Computer];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Time => "Time",
+            Self::Weather => "Weather",
+            Self::Music => "Music",
+            Self::Heart => "Heart rate",
+            Self::Trackers => "Trackers",
+            Self::Computer => "Computer",
+        }
+    }
+}
 
 pub struct VarInfo {
     pub name: &'static str,
+    pub source: Source,
     pub description: &'static str,
 }
 
 pub const VARIABLES: &[VarInfo] = &[
-    VarInfo { name: "Time", description: "Local time, 24h (14:05). Time|Europe/Berlin for another zone" },
-    VarInfo { name: "Time12", description: "Local time, 12h (2:05 PM). Accepts |Zone too" },
-    VarInfo { name: "Date", description: "Local date (2026-11-29). Accepts |Zone too" },
-    VarInfo { name: "Weekday", description: "Day of the week (Sunday). Accepts |Zone too" },
-    VarInfo { name: "Weather", description: "Conditions and temperature (Partly cloudy, 12°C). Weather|Tokyo for another place" },
-    VarInfo { name: "WeatherIcon", description: "Weather emoji (⛅)" },
-    VarInfo { name: "Condition", description: "Weather conditions (Partly cloudy)" },
-    VarInfo { name: "Temp", description: "Temperature (12°C)" },
-    VarInfo { name: "FeelsLike", description: "Feels-like temperature (9°C)" },
-    VarInfo { name: "TempHigh", description: "Today's high (14°C)" },
-    VarInfo { name: "TempLow", description: "Today's low (6°C)" },
-    VarInfo { name: "Humidity", description: "Relative humidity in % (65)" },
-    VarInfo { name: "Wind", description: "Wind speed (12 km/h)" },
-    VarInfo { name: "Sunrise", description: "Sunrise at the place, local time (07:58)" },
-    VarInfo { name: "Sunset", description: "Sunset at the place, local time (16:02)" },
-    VarInfo { name: "WeatherPlace", description: "The place the weather is for (Berlin, Germany)" },
-    VarInfo { name: "Heartbeat", description: "Heart rate in bpm (72), from an Apple Watch via HeartCast" },
-    VarInfo { name: "TrackerBattery", description: "Average SlimeVR tracker charge in % (78)" },
-    VarInfo { name: "TrackersActive", description: "SlimeVR trackers sending data (5)" },
-    VarInfo { name: "TrackersTotal", description: "SlimeVR trackers seen since the server started (6)" },
-    VarInfo { name: "Uptime", description: "Time since boot (3h 12m)" },
-    VarInfo { name: "CPU", description: "CPU usage in % (23)" },
-    VarInfo { name: "CPUTemp", description: "CPU temperature in °C (54)" },
-    VarInfo { name: "CPUName", description: "CPU model" },
-    VarInfo { name: "RAMUsed", description: "RAM in use, GB (12.3)" },
-    VarInfo { name: "RAMFree", description: "RAM available, GB (19.0)" },
-    VarInfo { name: "RAMTotal", description: "Installed RAM, GB (31.3)" },
-    VarInfo { name: "RAMPercent", description: "RAM in use, % (39)" },
-    VarInfo { name: "SwapUsed", description: "Swap in use, GB (0.5)" },
-    VarInfo { name: "SwapTotal", description: "Swap size, GB (8.0)" },
-    VarInfo { name: "SwapPercent", description: "Swap in use, % (6)" },
-    VarInfo { name: "GPU", description: "GPU usage in % (87)" },
-    VarInfo { name: "GPUName", description: "GPU model" },
-    VarInfo { name: "VRAMUsed", description: "VRAM in use, GB (5.1)" },
-    VarInfo { name: "VRAMFree", description: "VRAM free, GB (2.9)" },
-    VarInfo { name: "VRAMTotal", description: "VRAM size, GB (8.0)" },
-    VarInfo { name: "VRAMPercent", description: "VRAM in use, % (64)" },
-    VarInfo { name: "CurrentSong", description: "Artist – Title from Spotify (needs the extension). Empty when nothing plays" },
-    VarInfo { name: "Song", description: "Song title" },
-    VarInfo { name: "Artist", description: "Song artist(s)" },
-    VarInfo { name: "Album", description: "Song album" },
-    VarInfo { name: "SongElapsed", description: "Time into the song (1:23)" },
-    VarInfo { name: "SongLength", description: "Song length (3:45)" },
-    VarInfo { name: "SongRemaining", description: "Time left (2:22)" },
-    VarInfo { name: "SongProgress", description: "Progress in % (37)" },
-    VarInfo { name: "SongBar", description: "Progress bar (━━━●──────). SongBar|20 for a longer one" },
-    VarInfo { name: "SongStatus", description: "▶ when playing, ⏸ when paused" },
+    VarInfo { name: "Time", source: Source::Time, description: "Local time, 24h (14:05). Time|Europe/Berlin for another zone" },
+    VarInfo { name: "Time12", source: Source::Time, description: "Local time, 12h (2:05 PM). Accepts |Zone too" },
+    VarInfo { name: "Date", source: Source::Time, description: "Local date (2026-11-29). Accepts |Zone too" },
+    VarInfo { name: "Weekday", source: Source::Time, description: "Day of the week (Sunday). Accepts |Zone too" },
+    VarInfo { name: "Weather", source: Source::Weather, description: "Conditions and temperature (Partly cloudy, 12°C). Weather|Tokyo for another place" },
+    VarInfo { name: "WeatherIcon", source: Source::Weather, description: "Weather emoji (⛅)" },
+    VarInfo { name: "Condition", source: Source::Weather, description: "Weather conditions (Partly cloudy)" },
+    VarInfo { name: "Temp", source: Source::Weather, description: "Temperature (12°C)" },
+    VarInfo { name: "FeelsLike", source: Source::Weather, description: "Feels-like temperature (9°C)" },
+    VarInfo { name: "TempHigh", source: Source::Weather, description: "Today's high (14°C)" },
+    VarInfo { name: "TempLow", source: Source::Weather, description: "Today's low (6°C)" },
+    VarInfo { name: "Humidity", source: Source::Weather, description: "Relative humidity in % (65)" },
+    VarInfo { name: "Wind", source: Source::Weather, description: "Wind speed (12 km/h)" },
+    VarInfo { name: "Sunrise", source: Source::Weather, description: "Sunrise at the place, local time (07:58)" },
+    VarInfo { name: "Sunset", source: Source::Weather, description: "Sunset at the place, local time (16:02)" },
+    VarInfo { name: "WeatherPlace", source: Source::Weather, description: "The place the weather is for (Berlin, Germany)" },
+    VarInfo { name: "Heartbeat", source: Source::Heart, description: "Heart rate in bpm (72), from an Apple Watch via HeartCast" },
+    VarInfo { name: "TrackerBattery", source: Source::Trackers, description: "Average SlimeVR tracker charge in % (78)" },
+    VarInfo { name: "TrackersActive", source: Source::Trackers, description: "SlimeVR trackers sending data (5)" },
+    VarInfo { name: "TrackersTotal", source: Source::Trackers, description: "SlimeVR trackers seen since the server started (6)" },
+    VarInfo { name: "Uptime", source: Source::Computer, description: "Time since boot (3h 12m)" },
+    VarInfo { name: "CPU", source: Source::Computer, description: "CPU usage in % (23)" },
+    VarInfo { name: "CPUTemp", source: Source::Computer, description: "CPU temperature in °C (54)" },
+    VarInfo { name: "CPUName", source: Source::Computer, description: "CPU model" },
+    VarInfo { name: "RAMUsed", source: Source::Computer, description: "RAM in use, GB (12.3)" },
+    VarInfo { name: "RAMFree", source: Source::Computer, description: "RAM available, GB (19.0)" },
+    VarInfo { name: "RAMTotal", source: Source::Computer, description: "Installed RAM, GB (31.3)" },
+    VarInfo { name: "RAMPercent", source: Source::Computer, description: "RAM in use, % (39)" },
+    VarInfo { name: "SwapUsed", source: Source::Computer, description: "Swap in use, GB (0.5)" },
+    VarInfo { name: "SwapTotal", source: Source::Computer, description: "Swap size, GB (8.0)" },
+    VarInfo { name: "SwapPercent", source: Source::Computer, description: "Swap in use, % (6)" },
+    VarInfo { name: "GPU", source: Source::Computer, description: "GPU usage in % (87)" },
+    VarInfo { name: "GPUName", source: Source::Computer, description: "GPU model" },
+    VarInfo { name: "VRAMUsed", source: Source::Computer, description: "VRAM in use, GB (5.1)" },
+    VarInfo { name: "VRAMFree", source: Source::Computer, description: "VRAM free, GB (2.9)" },
+    VarInfo { name: "VRAMTotal", source: Source::Computer, description: "VRAM size, GB (8.0)" },
+    VarInfo { name: "VRAMPercent", source: Source::Computer, description: "VRAM in use, % (64)" },
+    VarInfo { name: "CurrentSong", source: Source::Music, description: "Artist – Title from Spotify (needs the extension). Empty when nothing plays" },
+    VarInfo { name: "Song", source: Source::Music, description: "Song title" },
+    VarInfo { name: "Artist", source: Source::Music, description: "Song artist(s)" },
+    VarInfo { name: "Album", source: Source::Music, description: "Song album" },
+    VarInfo { name: "SongElapsed", source: Source::Music, description: "Time into the song (1:23)" },
+    VarInfo { name: "SongLength", source: Source::Music, description: "Song length (3:45)" },
+    VarInfo { name: "SongRemaining", source: Source::Music, description: "Time left (2:22)" },
+    VarInfo { name: "SongProgress", source: Source::Music, description: "Progress in % (37)" },
+    VarInfo { name: "SongBar", source: Source::Music, description: "Progress bar (━━━●──────). SongBar|20 for a longer one" },
+    VarInfo { name: "SongStatus", source: Source::Music, description: "▶ when playing, ⏸ when paused" },
 ];
 
 /// Shown for a stat the system doesn't report (no GPU, no temperature sensor, ...).
@@ -102,6 +130,62 @@ fn lookup(expr: &str) -> Option<String> {
         "TrackersActive" => Some(tracker_stat(|t| Some(t.active))),
         "TrackersTotal" => Some(tracker_stat(|t| Some(t.total))),
         _ => song_var(name).or_else(|| stat(name)),
+    }
+}
+
+fn has_data(value: &str) -> bool {
+    !(value.is_empty() || value == NA || value == LOADING)
+}
+
+/// Current value of `Name` or `Name|arg`, or `None` if it has no data right now or doesn't exist.
+pub fn value(expr: &str) -> Option<String> {
+    lookup(expr).filter(|v| has_data(v))
+}
+
+/// What a stretch of clip text is, for highlighting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Token {
+    Text,
+    Variable(Source),
+    /// `{{Something}}` that isn't a variable and will be sent as written.
+    Unknown,
+    /// The `[[` or `]]` around an optional section.
+    Bracket,
+}
+
+/// Split clip text into consecutive byte ranges that cover all of it.
+pub fn tokens(template: &str) -> Vec<(Range<usize>, Token)> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some((before, section, after)) = next_section(&template[at..]) {
+        let open = at + before.len();
+        let inner = open + 2..open + 2 + section.len();
+        let bracket = if render_variables(section).has_variable { Token::Bracket } else { Token::Text };
+        variable_tokens(template, at..open, &mut out);
+        out.push((open..inner.start, bracket));
+        variable_tokens(template, inner.clone(), &mut out);
+        out.push((inner.end..inner.end + 2, bracket));
+        at = template.len() - after.len();
+    }
+    variable_tokens(template, at..template.len(), &mut out);
+    out
+}
+
+fn variable_tokens(template: &str, range: Range<usize>, out: &mut Vec<(Range<usize>, Token)>) {
+    let mut at = range.start;
+    while let Some(open) = template[at..range.end].find("{{").map(|i| at + i) {
+        let Some(close) = template[open..range.end].find("}}").map(|i| open + i + 2) else { break };
+        if open > at {
+            out.push((at..open, Token::Text));
+        }
+        let expr = template[open + 2..close - 2].trim();
+        let name = expr.split('|').next().unwrap_or(expr).trim();
+        let known = VARIABLES.iter().find(|v| v.name == name).filter(|_| lookup(expr).is_some());
+        out.push((open..close, known.map_or(Token::Unknown, |v| Token::Variable(v.source))));
+        at = close;
+    }
+    if at < range.end {
+        out.push((at..range.end, Token::Text));
     }
 }
 
@@ -296,7 +380,7 @@ fn render_variables(template: &str) -> Rendered {
                 match lookup(name) {
                     Some(v) => {
                         has_variable = true;
-                        missing |= v.is_empty() || v == NA || v == LOADING;
+                        missing |= !has_data(&v);
                         out.push_str(&v);
                     }
                     None => out.push_str(&rest[open..open + 2 + close + 2]),
@@ -334,6 +418,24 @@ mod tests {
         assert_eq!(render("hi {{Nope}} there"), "hi {{Nope}} there");
         assert_eq!(render("no vars"), "no vars");
         assert_eq!(render("broken {{Time"), "broken {{Time");
+    }
+
+    #[test]
+    fn tokens_cover_the_text_and_name_the_source() {
+        let text = "é {{Time}} [[❤ {{Heartbeat}}]] {{Nope}} [[x]] {{Ti";
+        let t = tokens(text);
+        assert_eq!(t.iter().map(|(r, _)| &text[r.clone()]).collect::<String>(), text);
+        let kinds: Vec<_> = t.iter().filter(|(_, k)| *k != Token::Text).map(|(r, k)| (&text[r.clone()], *k)).collect();
+        assert_eq!(
+            kinds,
+            [
+                ("{{Time}}", Token::Variable(Source::Time)),
+                ("[[", Token::Bracket),
+                ("{{Heartbeat}}", Token::Variable(Source::Heart)),
+                ("]]", Token::Bracket),
+                ("{{Nope}}", Token::Unknown),
+            ]
+        );
     }
 
     #[test]
