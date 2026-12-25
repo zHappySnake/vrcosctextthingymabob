@@ -1,7 +1,7 @@
 //! `{{Variable}}` substitution. Add new variables to `VARIABLES` and `lookup`.
 
 use crate::model::{MAX_CHARS, MAX_LINES};
-use crate::{api, heart, sysstats, weather};
+use crate::{api, heart, slimevr, sysstats, weather};
 
 pub struct VarInfo {
     pub name: &'static str,
@@ -26,6 +26,9 @@ pub const VARIABLES: &[VarInfo] = &[
     VarInfo { name: "Sunset", description: "Sunset at the place, local time (16:02)" },
     VarInfo { name: "WeatherPlace", description: "The place the weather is for (Berlin, Germany)" },
     VarInfo { name: "Heartbeat", description: "Heart rate in bpm (72), from an Apple Watch via HeartCast" },
+    VarInfo { name: "TrackerBattery", description: "Average SlimeVR tracker charge in % (78)" },
+    VarInfo { name: "TrackersActive", description: "SlimeVR trackers sending data (5)" },
+    VarInfo { name: "TrackersTotal", description: "SlimeVR trackers seen since the server started (6)" },
     VarInfo { name: "Uptime", description: "Time since boot (3h 12m)" },
     VarInfo { name: "CPU", description: "CPU usage in % (23)" },
     VarInfo { name: "CPUTemp", description: "CPU temperature in °C (54)" },
@@ -92,8 +95,16 @@ fn lookup(expr: &str) -> Option<String> {
         | "Wind" | "Sunrise" | "Sunset" | "WeatherPlace" => Some(weather_var(name, arg)),
         _ if arg.is_some() => None,
         "Heartbeat" => Some(heart::bpm().map_or_else(|| NA.into(), |b| b.to_string())),
+        "TrackerBattery" => Some(tracker_stat(|t| t.battery.map(usize::from))),
+        "TrackersActive" => Some(tracker_stat(|t| Some(t.active))),
+        "TrackersTotal" => Some(tracker_stat(|t| Some(t.total))),
         _ => song_var(name).or_else(|| stat(name)),
     }
+}
+
+/// "N/A" while SlimeVR Server isn't running.
+fn tracker_stat(get: impl Fn(slimevr::Trackers) -> Option<usize>) -> String {
+    slimevr::trackers().and_then(get).map_or_else(|| NA.into(), |v| v.to_string())
 }
 
 fn stat(name: &str) -> Option<String> {
@@ -285,6 +296,7 @@ mod tests {
         assert_eq!(render("{{CPU|x}}"), "{{CPU|x}}");
         // No sensor in tests.
         assert_eq!(render("{{Heartbeat}}"), NA);
+        assert_eq!(render("{{TrackerBattery}} {{TrackersActive}}/{{TrackersTotal}}"), "N/A N/A/N/A");
     }
 
     #[test]

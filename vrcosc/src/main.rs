@@ -8,6 +8,7 @@ mod engine;
 mod heart;
 mod model;
 mod osc;
+mod slimevr;
 mod sysstats;
 mod template;
 mod timeline;
@@ -28,6 +29,7 @@ fn main() -> eframe::Result {
     sysstats::start();
     api::spawn();
     heart::spawn();
+    slimevr::spawn();
     engine::spawn(shared.clone());
 
     let options = eframe::NativeOptions {
