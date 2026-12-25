@@ -12,6 +12,8 @@ Turn on OSC in VRChat (Action Menu → Options → OSC → Enabled). The app sen
 
 ## Using it
 
+A short tour runs the first time you open the app. **Menu → Welcome tour** shows it again.
+
 From top to bottom, the window shows:
 
 - **The sky**, with the bubble as it is right now. It is lit while messages are going out and dark while they aren't.
@@ -152,6 +154,7 @@ A song the extension stops updating is dropped after 90 seconds. The **Music** t
 | `src/stage.rs` | Live bubble, Start and connection settings |
 | `src/editor.rs` | Message text, its options, highlighting and suggestions |
 | `src/palette.rs` | Insert menu: variables, emoji and source setup |
+| `src/tour.rs` | Welcome tour |
 | `src/theme.rs` | Colours, fonts and widget style |
 | `src/app.rs` | Main window layout, shortcuts, undo, autosave |
 | `fonts/` | Noto Sans, cut down to Latin, Greek and Cyrillic (SIL Open Font License) |

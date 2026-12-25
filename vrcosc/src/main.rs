@@ -16,6 +16,7 @@ mod sysstats;
 mod template;
 mod theme;
 mod timeline;
+mod tour;
 mod weather;
 
 use eframe::egui;

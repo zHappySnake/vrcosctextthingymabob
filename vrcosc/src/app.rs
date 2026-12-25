@@ -4,6 +4,7 @@ use crate::editor::{self, Editor};
 use crate::model::{Clip, MIN_LENGTH, Project, SaveFile, Shared};
 use crate::palette::Palette;
 use crate::timeline::{NEW_CLIP_LEN, Timeline};
+use crate::tour::{Places, Tour};
 use crate::{heart, stage, template, theme, weather};
 use eframe::egui::{self, Frame, Margin, Popup, util::undoer::Undoer};
 use std::path::PathBuf;
@@ -19,6 +20,7 @@ pub struct App {
     editor: Editor,
     palette: Palette,
     history: Undoer<Project>,
+    tour: Tour,
     /// Location text and when it last changed, so typing doesn't geocode every prefix.
     weather_edit: (String, Instant),
 }
@@ -36,8 +38,12 @@ pub fn load() -> SaveFile {
 
 impl App {
     pub fn new(shared: Arc<Mutex<Shared>>) -> Self {
+        let mut tour = Tour::default();
         let last_saved = {
             let s = shared.lock().unwrap();
+            if !s.settings.tour_done {
+                tour.start();
+            }
             serialize(&s)
         };
         Self {
@@ -49,6 +55,7 @@ impl App {
             editor: Editor::default(),
             palette: Palette::default(),
             history: Undoer::default(),
+            tour,
             weather_edit: (String::new(), Instant::now()),
         }
     }
@@ -83,6 +90,10 @@ impl App {
         ui.checkbox(&mut s.settings.enabled, "Send to VRChat")
             .on_hover_text("Turn off to try the loop out without anyone seeing it.");
         ui.collapsing("Connection", |ui| stage::connection_settings(ui, &mut s.settings));
+        ui.separator();
+        if theme::menu_item(ui, true, "Welcome tour", "") {
+            self.tour.start();
+        }
     }
 
     fn loop_items(&mut self, ui: &mut egui::Ui, s: &mut Shared, pos: f64) {
@@ -186,8 +197,11 @@ impl eframe::App for App {
             weather::configure(&s.settings.weather_location, s.settings.weather_units);
         }
 
+        let touring = self.tour.running();
+        self.tour.keys(&ctx);
+
         // ---- Keyboard shortcuts (only when not typing) ----
-        if !ctx.egui_wants_keyboard_input() {
+        if !touring && !ctx.egui_wants_keyboard_input() {
             let command = |key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key));
             let redo = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z));
             if redo || command(egui::Key::Y) {
@@ -213,13 +227,14 @@ impl eframe::App for App {
 
         let height = ui.available_height();
         let stage = egui::Panel::top("stage").exact_size((height * 0.36).clamp(150.0, 300.0));
-        let menu = stage.frame(Frame::new()).show_separator_line(false).show(ui, |ui| stage::show(ui, s, pos)).inner;
+        let stage = stage.frame(Frame::new()).show_separator_line(false).show(ui, |ui| stage::show(ui, s, pos));
+        let menu = stage.inner;
         theme::menu(Popup::from_toggle_button_response(&menu)).show(|ui| self.menu(ui, s, pos));
 
         // ---- The loop ----
         let frame = Frame::new().fill(theme::GROUND).inner_margin(Margin { left: 18, right: 18, top: 4, bottom: 4 });
         let before = self.timeline.selected;
-        egui::Panel::top("loop").frame(frame).show_separator_line(false).show(ui, |ui| {
+        let timeline = egui::Panel::top("loop").frame(frame).show_separator_line(false).show(ui, |ui| {
             let out = self.timeline.show(ui, &mut s.project, pos);
             if let Some(t) = out.seek {
                 s.playback.seek(t);
@@ -252,7 +267,7 @@ impl eframe::App for App {
 
         // ---- Writing ----
         let frame = Frame::new().fill(theme::GROUND).inner_margin(Margin { left: 18, right: 18, top: 8, bottom: 10 });
-        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+        let writing = egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             let Some(id) = self.timeline.selected else {
                 if ui.button("Add a message").clicked() {
                     self.add(&mut s.project, pos);
@@ -264,6 +279,14 @@ impl eframe::App for App {
             self.act(&ctx, &mut s.project, action);
             s.project.sort();
         });
+
+        let mut text = writing.response.rect;
+        text.max.y = text.max.y.min(text.min.y + 124.0);
+        let places = Places { stage: stage.response.rect, timeline: timeline.response.rect, text, menu: menu.rect };
+        self.tour.show(&ctx, &places);
+        if touring && !self.tour.running() {
+            s.settings.tour_done = true;
+        }
 
         self.history.feed_state(ctx.input(|i| i.time), &s.project);
         drop(guard);
