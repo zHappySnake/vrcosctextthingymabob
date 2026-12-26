@@ -62,7 +62,7 @@ struct State {
 
 static STATE: Mutex<State> = Mutex::new(State { song: None, listening: None });
 
-/// The current song, or `None` if nothing is playing or the extension went quiet.
+/// The current song in Spotify, or `None` if nothing is playing or the extension went quiet.
 pub fn song() -> Option<Song> {
     let s = STATE.lock().unwrap();
     s.song.clone().filter(|s| s.received_at.elapsed() < STALE_AFTER && !s.update.title.is_empty())

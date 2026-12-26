@@ -6,8 +6,10 @@ mod app;
 mod editor;
 mod emoji;
 mod engine;
+mod headset;
 mod heart;
 mod model;
+mod music;
 mod osc;
 mod palette;
 mod slimevr;
@@ -18,6 +20,7 @@ mod theme;
 mod timeline;
 mod tour;
 mod weather;
+mod ytmdesktop;
 
 use eframe::egui;
 use std::sync::{Arc, Mutex};
@@ -35,6 +38,8 @@ fn main() -> eframe::Result {
     api::spawn();
     heart::spawn();
     slimevr::spawn();
+    headset::spawn();
+    ytmdesktop::spawn();
     engine::spawn(shared.clone());
 
     let options = eframe::NativeOptions {

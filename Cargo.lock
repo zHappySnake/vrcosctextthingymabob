@@ -3420,6 +3420,7 @@ dependencies = [
  "epaint",
  "flatbuffers",
  "futures-util",
+ "libloading",
  "serde",
  "serde_json",
  "sysinfo",
