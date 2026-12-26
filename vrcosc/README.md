@@ -22,7 +22,7 @@ From top to bottom, the window shows:
 
 Everything else is in a menu:
 
-- **Menu**: add a message, undo and redo, loop length, *Send to VRChat* (turn it off to try a loop out without anyone seeing it) and the OSC connection.
+- **Menu**: add a message, undo and redo, loop length, *Send to VRChat* (turn it off to try a loop out without anyone seeing it), the OSC connection and [updates](#updates).
 - **Insert**: every variable with its current value, emoji, and the setup for weather and heart rate.
 - **Options**, or **right-click** a message: exact times, duplicate, delete, and hiding text that has no data.
 
@@ -50,6 +50,12 @@ Writing a message:
 Stopping, turning off *Send to VRChat*, or quitting clears the bubble in VRChat.
 
 The project autosaves to `~/.config/vrcosc/project.json`.
+
+## Updates
+
+The app asks GitHub for the newest release when it starts and then once a day. If there is a newer version, an **Update** button appears below **Menu**. It opens the download page.
+
+**Menu → Updates** shows your version, checks right away, and turns the automatic check off.
 
 ## How sending works
 
@@ -148,6 +154,7 @@ A song the extension stops updating is dropped after 90 seconds. The **Music** t
 | `src/emoji.rs` | Emoji grid and insert-at-cursor helpers |
 | `src/heart.rs` | Bluetooth LE heart rate receiver |
 | `src/slimevr.rs` | SlimeVR Server client for tracker count and battery |
+| `src/update.rs` | Checks GitHub for a newer version |
 | `src/weather.rs` | Open-Meteo weather fetcher and cache |
 | `src/sysstats.rs` | Background CPU / RAM / GPU sampler |
 | `src/timeline.rs` | Timeline widget |

@@ -90,6 +90,7 @@ impl App {
         ui.checkbox(&mut s.settings.enabled, "Send to VRChat")
             .on_hover_text("Turn off to try the loop out without anyone seeing it.");
         ui.collapsing("Connection", |ui| stage::connection_settings(ui, &mut s.settings));
+        ui.collapsing("Updates", |ui| stage::update_settings(ui, &mut s.settings));
         ui.separator();
         if theme::menu_item(ui, true, "Welcome tour", "") {
             self.tour.start();

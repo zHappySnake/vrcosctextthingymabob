@@ -17,6 +17,7 @@ mod template;
 mod theme;
 mod timeline;
 mod tour;
+mod update;
 mod weather;
 
 use eframe::egui;
@@ -26,6 +27,7 @@ fn main() -> eframe::Result {
     let saved = app::load();
     weather::configure(&saved.settings.weather_location, saved.settings.weather_units);
     heart::set_enabled(saved.settings.heart_rate);
+    update::set_automatic(saved.settings.check_updates);
     let shared = Arc::new(Mutex::new(model::Shared {
         project: saved.project,
         settings: saved.settings,
@@ -35,6 +37,7 @@ fn main() -> eframe::Result {
     api::spawn();
     heart::spawn();
     slimevr::spawn();
+    update::spawn();
     engine::spawn(shared.clone());
 
     let options = eframe::NativeOptions {
