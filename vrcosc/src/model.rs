@@ -240,6 +240,8 @@ pub struct Settings {
     /// Only read from older files, which had a switch for it.
     #[serde(skip_serializing)]
     heart_rate: bool,
+    /// Look for a new version on start and once a day.
+    pub check_updates: bool,
     /// Show the timeline instead of the list of messages.
     pub timeline: bool,
     /// The last version of the welcome tour that was finished or skipped.
@@ -258,6 +260,7 @@ impl Default for Settings {
             weather_units: crate::weather::Units::Metric,
             uses: None,
             heart_rate: true,
+            check_updates: true,
             timeline: false,
             tour_seen: 0,
         }

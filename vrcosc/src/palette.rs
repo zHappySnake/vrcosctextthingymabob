@@ -4,7 +4,7 @@
 use crate::emoji::EmojiPicker;
 use crate::model::Settings;
 use crate::template::{self, Source, VARIABLES, VarInfo};
-use crate::{api, heart, slimevr, theme, weather};
+use crate::{api, headset, heart, music, slimevr, theme, weather, ytmdesktop};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, ScrollArea, Sense, TextEdit, Vec2, WidgetInfo,
     Role, text::{LayoutJob, TextFormat},
@@ -51,14 +51,13 @@ fn status(source: Source) -> Option<(String, Color32)> {
             Some(weather::Entry::Ready(w)) => (format!("Weather for {}", w.place), theme::OK),
             Some(weather::Entry::Failed(e)) => (e, theme::WARN),
         },
-        Source::Music => match (api::listening(), api::song()) {
-            (Some(Err(e)), _) => (format!("Can't listen for the Spotify extension: {e}"), theme::WARN),
-            (None, _) => waiting("Starting…"),
-            (_, Some(song)) => {
+        Source::Music => match (music::song(), api::listening()) {
+            (Some(song), _) => {
                 let state = if song.update.playing { "Playing" } else { "Paused" };
                 (format!("{state}: {}", song.update.title), theme::OK)
             }
-            (_, None) => waiting("Nothing playing. Needs the Spotify extension in Chrome."),
+            (None, Some(Err(e))) => (format!("Can't listen for the Spotify extension: {e}"), theme::WARN),
+            (None, _) => waiting("Nothing playing. Needs the Spotify extension in Chrome, or YTMDesktop."),
         },
         Source::Heart => match heart::status() {
             heart::Status::Off => waiting("Off"),
@@ -73,6 +72,14 @@ fn status(source: Source) -> Option<(String, Color32)> {
         Source::Trackers => match slimevr::trackers() {
             Some(t) => (format!("SlimeVR: {} of {} trackers active", t.active, t.total), theme::OK),
             None => waiting("Start SlimeVR Server on this computer. It connects by itself."),
+        },
+        Source::Headset => match headset::headset() {
+            Some(headset::Headset { runtime, battery: Some(_) }) => (format!("Connected to {runtime}"), theme::OK),
+            Some(headset::Headset { runtime, .. }) => {
+                waiting(&format!("Connected to {runtime}, but this headset doesn't report its battery."))
+            }
+            None if cfg!(target_os = "linux") => waiting("Start SteamVR, WiVRn or Monado. It connects by itself."),
+            None => waiting("Start SteamVR. It connects by itself."),
         },
     })
 }
@@ -193,6 +200,7 @@ fn setup(ui: &mut egui::Ui, source: Source, settings: &mut Settings) {
                 ui.selectable_value(&mut settings.weather_units, weather::Units::Imperial, "°F").on_hover_text("°F and mph");
             });
         }
+        Source::Music => ytmdesktop_setup(ui),
         _ => {}
     }
     let tip = match source {
@@ -204,6 +212,55 @@ fn setup(ui: &mut egui::Ui, source: Source, settings: &mut Settings) {
         ui.add(egui::Label::new(RichText::new(text).small().color(color)).wrap());
     }
     ui.add_space(4.0);
+}
+
+/// Connect button for YTMDesktop, and how that's going.
+fn ytmdesktop_setup(ui: &mut egui::Ui) {
+    let status = ytmdesktop::status();
+    // Out of the way for everyone who doesn't use it.
+    let used = status != ytmdesktop::Status::Off;
+    egui::CollapsingHeader::new("I use YTMDesktop").default_open(used).show(ui, |ui| ytmdesktop_connection(ui, status));
+}
+
+fn ytmdesktop_connection(ui: &mut egui::Ui, status: ytmdesktop::Status) {
+    use ytmdesktop::Status;
+    let (text, color) = match &status {
+        Status::Off => (
+            "In YTMDesktop's settings, under Integrations, turn on Companion server and Enable companion authorization.".into(),
+            theme::MUTED,
+        ),
+        Status::Waiting => ("YTMDesktop: not running, or its companion server is off.".into(), theme::MUTED),
+        Status::Asking(None) => ("Asking YTMDesktop…".into(), theme::MUTED),
+        Status::Asking(Some(code)) => (format!("Allow access in YTMDesktop if it shows the code {code}."), theme::TEXT),
+        Status::Connected => ("Connected to YTMDesktop".into(), theme::OK),
+        Status::Failed(e) => (e.clone(), theme::WARN),
+    };
+    ui.horizontal(|ui| match status {
+        Status::Off => {
+            if ui.button("Connect YTMDesktop").clicked() {
+                ytmdesktop::connect();
+            }
+        }
+        Status::Failed(_) => {
+            if ui.button("Connect YTMDesktop").clicked() {
+                ytmdesktop::connect();
+            }
+            if ui.button("Forget").clicked() {
+                ytmdesktop::disconnect();
+            }
+        }
+        Status::Asking(_) => {
+            if ui.button("Cancel").clicked() {
+                ytmdesktop::disconnect();
+            }
+        }
+        Status::Waiting | Status::Connected => {
+            if ui.button("Disconnect YTMDesktop").clicked() {
+                ytmdesktop::disconnect();
+            }
+        }
+    });
+    ui.add(egui::Label::new(RichText::new(text).small().color(color)).wrap());
 }
 
 /// One clickable line per variable: its name, and what it would show now.

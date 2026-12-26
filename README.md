@@ -6,7 +6,7 @@ Tools for driving the VRChat chatbox over OSC.
 
 | Project | What it is |
 |---|---|
-| [`vrcosc/`](vrcosc/README.md) | Desktop app (Rust + egui): a looping timeline of chatbox messages with `{{Variables}}` for time, system stats, heart rate, SlimeVR trackers and the current song |
+| [`vrcosc/`](vrcosc/README.md) | Desktop app (Rust + egui): a looping timeline of chatbox messages with `{{Variables}}` for time, system stats, heart rate, SlimeVR trackers, headset battery and the current song (Spotify or YTMDesktop) |
 | [`spotify-extension/`](spotify-extension/README.md) | Chrome extension that sends what's playing in the Spotify Web Player to the app |
 
 ```
@@ -24,8 +24,18 @@ Get the latest version from the [releases page](https://github.com/zHappySnake/v
 |---|---|
 | Windows | `windows-x86_64` for most PCs, `windows-x86` for 32-bit, `windows-arm64` for ARM |
 | Linux | `linux-x86_64` or `linux-arm64`. Needs glibc 2.35 or newer and `libdbus` |
-| macOS 11 or newer | `macos-universal`, for Intel and Apple Silicon |
+| macOS 11 or newer | `macos-universal.dmg`, for Intel and Apple Silicon |
 | Chrome | `vrcosc-spotify-extension`. Unzip it, then follow [its README](spotify-extension/README.md) |
+
+To install:
+
+- **Windows**: unzip and run `install.exe`. It adds vrcosc to the Start menu. Uninstall it like any other app, in Windows' settings.
+- **Linux**: extract and run `./install.sh`. It adds vrcosc to your app menu and `~/.local/bin`. `./uninstall.sh` removes it.
+- **macOS**: open the `.dmg` and drag VRCOSC onto Applications. To uninstall, move it to the Trash.
+
+Windows and Linux don't ask for administrator rights, and uninstalling keeps your messages and settings. On both you can also run `vrcosc` from the unpacked folder without installing it.
+
+After that, the app [updates itself](vrcosc/README.md#updates) when you click **Update**.
 
 The apps aren't signed with a paid certificate, so Windows SmartScreen and macOS Gatekeeper warn on first start. On macOS, allow it under **System Settings → Privacy & Security**.
 

@@ -6,7 +6,7 @@ use crate::model::{Clip, MIN_LENGTH, Project, SaveFile, Shared};
 use crate::palette::Palette;
 use crate::timeline::{NEW_CLIP_LEN, Timeline};
 use crate::tour::{self, Places, Progress, Tour};
-use crate::{heart, palette, stage, template, theme, weather};
+use crate::{heart, palette, stage, template, theme, update, weather};
 use eframe::egui::{self, Align2, Area, Frame, Margin, Order, Popup, util::undoer::Undoer};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -134,6 +134,7 @@ impl App {
         ui.separator();
         ui.collapsing("What I use", |ui| palette::choices(ui, &mut s.settings));
         ui.collapsing("Not showing up in VRChat?", |ui| stage::troubleshooting(ui, &mut s.settings));
+        ui.collapsing("Updates", |ui| stage::update_settings(ui, &mut s.settings));
         ui.collapsing("Advanced", |ui| stage::connection_settings(ui, &mut s.settings));
         ui.separator();
         if theme::menu_item(ui, true, "Show the welcome tour", "") {
@@ -453,6 +454,11 @@ impl eframe::App for App {
         self.history.feed_state(ctx.input(|i| i.time), &s.project);
         drop(guard);
         self.autosave(false);
+
+        // `main` starts the new version once the window is closed.
+        if update::install_status() == update::Install::Done {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
 
         // Keep the UI ticking: smooth while playing, once a second otherwise (for clock vars).
         let playing = self.shared.lock().unwrap().playback.playing;

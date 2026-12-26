@@ -62,7 +62,7 @@ struct State {
 
 static STATE: Mutex<State> = Mutex::new(State { song: None, listening: None });
 
-/// The current song, or `None` if nothing is playing or the extension went quiet.
+/// The current song in Spotify, or `None` if nothing is playing or the extension went quiet.
 pub fn song() -> Option<Song> {
     let s = STATE.lock().unwrap();
     s.song.clone().filter(|s| s.received_at.elapsed() < STALE_AFTER && !s.update.title.is_empty())
@@ -77,12 +77,13 @@ pub fn spawn() {
     std::thread::Builder::new()
         .name("api".into())
         .spawn(|| {
-            let listener = match TcpListener::bind(("127.0.0.1", PORT)) {
-                Ok(l) => l,
-                Err(e) => {
-                    STATE.lock().unwrap().listening = Some(Err(format!("port {PORT}: {e}")));
-                    return;
+            // After an update, the old version may still have the port for a moment.
+            let listener = loop {
+                match TcpListener::bind(("127.0.0.1", PORT)) {
+                    Ok(l) => break l,
+                    Err(e) => STATE.lock().unwrap().listening = Some(Err(format!("port {PORT}: {e}"))),
                 }
+                std::thread::sleep(Duration::from_secs(2));
             };
             STATE.lock().unwrap().listening = Some(Ok(()));
             for stream in listener.incoming().flatten() {

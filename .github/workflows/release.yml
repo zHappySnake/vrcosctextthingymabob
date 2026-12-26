@@ -91,19 +91,18 @@ jobs:
         run: |
           dir="vrcosc-v$VERSION-$NAME"
           mkdir -p dist "$dir"
-          cp "target/$TARGET/release/vrcosc" vrcosc/README.md "$dir/"
+          cp "target/$TARGET/release/vrcosc" packaging/linux/install.sh packaging/linux/uninstall.sh vrcosc/README.md "$dir/"
           tar -czf "dist/$dir.tar.gz" "$dir"
+      # The windows job makes the installer and the zip.
       - name: Package (Windows)
         if: runner.os == 'Windows'
         run: |
-          dir="vrcosc-v$VERSION-$NAME"
-          mkdir -p dist "$dir"
-          cp "target/$TARGET/release/vrcosc.exe" vrcosc/README.md "$dir/"
-          7z a "dist/$dir.zip" "$dir"
+          mkdir -p "dist/$NAME"
+          cp "target/$TARGET/release/vrcosc.exe" "dist/$NAME/"
       - name: Package (macOS)
         if: runner.os == 'macOS'
         run: |
-          app=VRCOSC.app
+          app=dmg/VRCOSC.app
           mkdir -p dist "$app/Contents/MacOS"
           lipo -create -output "$app/Contents/MacOS/vrcosc" \
             "target/$TARGET/release/vrcosc" "target/$EXTRA_TARGET/release/vrcosc"
@@ -112,11 +111,57 @@ jobs:
           # Ad-hoc signature: Apple Silicon refuses to run unsigned code.
           codesign --force --sign - "$app"
           codesign --verify --strict "$app"
-          ditto -c -k --keepParent "$app" "dist/vrcosc-v$VERSION-$NAME.zip"
+          # To install, drag the app onto this link.
+          ln -s /Applications dmg/Applications
+          dmg="dist/vrcosc-v$VERSION-$NAME.dmg"
+          # hdiutil sometimes fails with "Resource busy" on GitHub's runners.
+          for try in 1 2 3 4 5; do
+            hdiutil create -volname VRCOSC -srcfolder dmg -fs HFS+ -format UDZO -ov "$dmg" && break
+            [ "$try" != 5 ] || exit 1
+            sleep 5
+          done
+          hdiutil verify "$dmg"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.name }}
+          # Only "release-" artifacts are published.
+          name: ${{ runner.os == 'Windows' && 'program' || 'release' }}-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # On Linux, as NSIS is easy to get there and makes the same installer for every architecture.
+  windows:
+    name: Windows installers
+    needs: [version, app]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: program-windows-*
+          path: programs
+          merge-multiple: true
+      - name: Install NSIS
+        run: sudo apt-get update && sudo apt-get install -y nsis
+      - name: Package
+        run: |
+          mkdir dist
+          for name in windows-x86_64 windows-x86 windows-arm64; do
+            dir="vrcosc-v$VERSION-$name"
+            mkdir "$dir"
+            cp "programs/$name/vrcosc.exe" vrcosc/README.md "$dir/"
+            makensis -V2 -WX "-DVERSION=$VERSION" "-DPROGRAM=$PWD/$dir/vrcosc.exe" "-DOUTPUT=$PWD/$dir/install.exe" \
+              packaging/windows/install.nsi
+            zip -r "dist/$dir.zip" "$dir"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows
           path: dist/*
           if-no-files-found: error
           retention-days: 7
@@ -142,7 +187,7 @@ jobs:
           zip -r "dist/vrcosc-spotify-extension-v$VERSION.zip" spotify-extension -x 'spotify-extension/tests/*'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: spotify-extension
+          name: release-spotify-extension
           path: dist/*
           if-no-files-found: error
           retention-days: 7
@@ -150,13 +195,14 @@ jobs:
   publish:
     name: Publish release
     if: github.ref_type == 'tag'
-    needs: [version, app, extension]
+    needs: [version, app, windows, extension]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          pattern: release-*
           path: dist
           merge-multiple: true
       - name: Create release

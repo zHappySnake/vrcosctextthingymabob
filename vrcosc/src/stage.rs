@@ -4,6 +4,7 @@
 use crate::model::{Settings, Shared};
 use crate::theme::{self, mix};
 use crate::template;
+use crate::update;
 use eframe::egui::{
     self, Align, Align2, Button, Color32, CornerRadius, DragValue, FontId, Layout, Mesh, Popup, Pos2, Rect, Response,
     RichText, Sense, Shape, Stroke, UiBuilder, Vec2, text::LayoutJob,
@@ -63,6 +64,8 @@ pub fn show(ui: &mut egui::Ui, s: &mut Shared, pos: f64) -> Output {
             ui.add(Button::new("Settings").min_size(Vec2::new(0.0, 40.0)))
         })
         .inner;
+    let below = Rect::from_min_size(right.left_bottom() + Vec2::new(0.0, 8.0), Vec2::new(SIDE, 30.0));
+    update_button(ui, below);
 
     let (caption, color) = if let Some(err) = error {
         (format!("Can't send: {err}"), theme::WARN)
@@ -103,6 +106,34 @@ pub fn troubleshooting(ui: &mut egui::Ui, set: &mut Settings) {
             (set.host, set.port) = (host, port);
         }
     }
+}
+
+/// Shown below the settings button while there is a newer version.
+fn update_button(ui: &mut egui::Ui, rect: Rect) {
+    use update::Install;
+    let update::Status::Available(release) = update::status() else { return };
+    let version = release.version;
+    let state = update::install_status();
+    let (label, fill, tip) = match &state {
+        _ if release.asset.is_none() => {
+            ("Update".into(), theme::SKY, format!("Version {version} is out. Opens the download page."))
+        }
+        Install::No => ("Update".into(), theme::SKY, format!("Installs version {version} and restarts the app.")),
+        Install::Running(percent) => (format!("{percent}%"), theme::SKY, String::new()),
+        Install::Failed(e) => ("Update failed".into(), theme::WARN, format!("{e}\nClick to try again.")),
+        Install::Done => ("Restarting…".into(), theme::SKY, String::new()),
+    };
+    let button = Button::new(RichText::new(label).color(theme::WELL)).fill(fill);
+    let ready = matches!(state, Install::No | Install::Failed(_));
+    ui.scope_builder(UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Min)), |ui| {
+        if ui.add_enabled(ready, button).on_hover_text(tip).clicked() {
+            if release.asset.is_some() {
+                update::install();
+            } else {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(update::RELEASES_PAGE));
+            }
+        }
+    });
 }
 
 fn sky(ui: &egui::Ui, rect: Rect, light: f32) {
@@ -181,4 +212,30 @@ pub fn connection_settings(ui: &mut egui::Ui, set: &mut Settings) {
     if ui.button("Reset to defaults").clicked() {
         set.reset_connection();
     }
+}
+
+pub fn update_settings(ui: &mut egui::Ui, set: &mut Settings) {
+    use update::Status;
+    let status = update::status();
+    let (text, color) = match &status {
+        Status::Unknown => (String::new(), theme::MUTED),
+        Status::Checking => ("Checking…".into(), theme::MUTED),
+        Status::UpToDate => ("This is the newest version.".into(), theme::OK),
+        Status::Available(release) => (format!("Version {} is out.", release.version), theme::SKY),
+        Status::Failed(e) => (e.clone(), theme::WARN),
+    };
+    ui.label(format!("Version {}", update::Version::current()));
+    if !text.is_empty() {
+        theme::paragraph(ui, RichText::new(text).color(color));
+    }
+    if let update::Install::Failed(e) = update::install_status() {
+        theme::paragraph(ui, RichText::new(format!("Update failed. {e}")).color(theme::WARN));
+    }
+    if ui.add_enabled(status != Status::Checking, Button::new("Check now")).clicked() {
+        update::check_now();
+    }
+    if ui.checkbox(&mut set.check_updates, "Check for updates automatically").changed() {
+        update::set_automatic(set.check_updates);
+    }
+    ui.hyperlink_to("Releases on GitHub", update::RELEASES_PAGE);
 }

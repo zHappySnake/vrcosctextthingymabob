@@ -65,6 +65,7 @@ fn missing(source: Source, settings: &Settings) -> &'static str {
         Source::Heart if !settings.uses(source) => "Heart rate is turned off.",
         Source::Heart => "There's no heart rate yet.",
         Source::Trackers => "No SlimeVR trackers found.",
+        Source::Headset => "There's no headset battery yet.",
         Source::Time | Source::Computer => "Your computer doesn't report all of this.",
     }
 }
