@@ -112,6 +112,17 @@ pub fn menu_item(ui: &mut egui::Ui, enabled: bool, label: &str, shortcut: &str) 
     clicked
 }
 
+/// Wrapped text for menus, whose own layout would stretch every line to the full width.
+pub fn paragraph(ui: &mut egui::Ui, text: egui::RichText) {
+    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| ui.add(egui::Label::new(text).wrap()));
+}
+
+/// A field for a number of seconds, without needless zeros.
+pub fn seconds(value: &mut f64) -> egui::DragValue<'_> {
+    let short = |n: f64, _| ((n * 100.0).round() / 100.0).to_string();
+    egui::DragValue::new(value).max_decimals(2).custom_formatter(short).suffix(" seconds")
+}
+
 /// Popup settings shared by all menus: they hold fields, so only clicks outside close them.
 pub fn menu(popup: egui::Popup<'_>) -> egui::Popup<'_> {
     popup

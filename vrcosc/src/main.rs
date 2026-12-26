@@ -9,6 +9,7 @@ mod engine;
 mod headset;
 mod heart;
 mod install;
+mod messages;
 mod model;
 mod music;
 mod osc;
@@ -30,7 +31,7 @@ use std::sync::{Arc, Mutex};
 fn main() -> eframe::Result {
     let saved = app::load();
     weather::configure(&saved.settings.weather_location, saved.settings.weather_units);
-    heart::set_enabled(saved.settings.heart_rate);
+    heart::set_enabled(saved.settings.uses(template::Source::Heart));
     update::set_automatic(saved.settings.check_updates);
     let shared = Arc::new(Mutex::new(model::Shared {
         project: saved.project,
