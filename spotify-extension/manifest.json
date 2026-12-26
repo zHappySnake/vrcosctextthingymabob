@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "VRCOSC Spotify Bridge",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Sends the song playing in the Spotify Web Player to the VRCOSC chatbox app on this computer.",
   "permissions": [
     "storage"
