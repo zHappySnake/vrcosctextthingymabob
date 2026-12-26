@@ -27,6 +27,8 @@ Get the latest version from the [releases page](https://github.com/zHappySnake/v
 | macOS 11 or newer | `macos-universal`, for Intel and Apple Silicon |
 | Chrome | `vrcosc-spotify-extension`. Unzip it, then follow [its README](spotify-extension/README.md) |
 
+After that, the app [updates itself](vrcosc/README.md#updates) when you click **Update**.
+
 The apps aren't signed with a paid certificate, so Windows SmartScreen and macOS Gatekeeper warn on first start. On macOS, allow it under **System Settings → Privacy & Security**.
 
 ## Build

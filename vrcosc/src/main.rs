@@ -7,6 +7,7 @@ mod editor;
 mod emoji;
 mod engine;
 mod heart;
+mod install;
 mod model;
 mod osc;
 mod palette;
@@ -48,8 +49,10 @@ fn main() -> eframe::Result {
             .with_min_inner_size([640.0, 500.0]),
         ..Default::default()
     };
-    eframe::run_native("vrcosc", options, Box::new(|cc| {
+    let result = eframe::run_native("vrcosc", options, Box::new(|cc| {
         theme::install(&cc.egui_ctx);
         Ok(Box::new(app::App::new(shared)))
-    }))
+    }));
+    update::restart_if_installed();
+    result
 }

@@ -53,7 +53,12 @@ The project autosaves to `~/.config/vrcosc/project.json`.
 
 ## Updates
 
-The app asks GitHub for the newest release when it starts and then once a day. If there is a newer version, an **Update** button appears below **Menu**. It opens the download page.
+The app asks GitHub for the newest release when it starts and then once a day. If there is a newer version, an **Update** button appears below **Menu**. One click downloads it, puts it in place of the version you have, and restarts the app.
+
+- The download is checked against the checksum GitHub lists for it. If anything fails, the version you have stays as it was.
+- The app needs permission to replace its own file. If it's in a system folder, download the new version yourself.
+- On macOS, move the app out of your Downloads folder first, for example to Applications.
+- The Chrome extension isn't updated with it. Get that from the [releases page](https://github.com/zHappySnake/vrcosctextthingymabob/releases).
 
 **Menu → Updates** shows your version, checks right away, and turns the automatic check off.
 
@@ -155,6 +160,7 @@ A song the extension stops updating is dropped after 90 seconds. The **Music** t
 | `src/heart.rs` | Bluetooth LE heart rate receiver |
 | `src/slimevr.rs` | SlimeVR Server client for tracker count and battery |
 | `src/update.rs` | Checks GitHub for a newer version |
+| `src/install.rs` | Downloads a release and replaces the app with it |
 | `src/weather.rs` | Open-Meteo weather fetcher and cache |
 | `src/sysstats.rs` | Background CPU / RAM / GPU sampler |
 | `src/timeline.rs` | Timeline widget |

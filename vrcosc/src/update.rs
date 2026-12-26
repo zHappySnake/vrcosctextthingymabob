@@ -1,7 +1,9 @@
-//! Looks for a newer release on GitHub, on start and then once a day.
+//! Looks for a newer release on GitHub, on start and then once a day, and installs it when asked.
 
+use crate::install::{self, Asset};
 use serde::Deserialize;
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -38,6 +40,8 @@ impl fmt::Display for Version {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Release {
     pub version: Version,
+    /// The file for this system, if there is one.
+    pub asset: Option<Asset>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -50,19 +54,75 @@ pub enum Status {
     Failed(String),
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum Install {
+    No,
+    /// Download progress in %.
+    Running(u8),
+    Failed(String),
+    /// The app should close now, so the new version can start.
+    Done,
+}
+
 struct State {
     /// Check without being asked.
     automatic: bool,
     /// The user asked for a check.
     ask: bool,
     status: Status,
+    install: Install,
+    /// What to start once this version has closed.
+    installed: Option<PathBuf>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { automatic: false, ask: false, status: Status::Unknown });
+static STATE: Mutex<State> = Mutex::new(State {
+    automatic: false,
+    ask: false,
+    status: Status::Unknown,
+    install: Install::No,
+    installed: None,
+});
 static WAKE: Condvar = Condvar::new();
 
 pub fn status() -> Status {
     STATE.lock().unwrap().status.clone()
+}
+
+pub fn install_status() -> Install {
+    STATE.lock().unwrap().install.clone()
+}
+
+/// Download the available update and put it in place of this version.
+pub fn install() {
+    let mut s = STATE.lock().unwrap();
+    let Status::Available(Release { asset: Some(asset), .. }) = s.status.clone() else { return };
+    if matches!(s.install, Install::Running(_) | Install::Done) {
+        return;
+    }
+    s.install = Install::Running(0);
+    drop(s);
+    let work = move || {
+        let result = install::install(&asset, |percent| STATE.lock().unwrap().install = Install::Running(percent));
+        let mut s = STATE.lock().unwrap();
+        s.install = match result {
+            Ok(path) => {
+                s.installed = Some(path);
+                Install::Done
+            }
+            Err(e) => Install::Failed(e),
+        };
+    };
+    std::thread::Builder::new().name("install".into()).spawn(work).expect("spawn install thread");
+}
+
+/// Call this last: on Linux the new version takes over this process.
+pub fn restart_if_installed() {
+    let installed = STATE.lock().unwrap().installed.take();
+    if let Some(path) = installed
+        && let Err(e) = install::start(&path)
+    {
+        eprintln!("can't start the new version: {e}");
+    }
 }
 
 /// Turn the automatic check on or off.
@@ -81,6 +141,7 @@ pub fn spawn() {
 }
 
 fn run() {
+    install::clean_up();
     let mut next = Instant::now();
     loop {
         {
@@ -125,11 +186,26 @@ fn parse_release(json: &str) -> Result<Release, String> {
     #[derive(Deserialize)]
     struct Reply {
         tag_name: String,
+        #[serde(default)]
+        assets: Vec<File>,
+    }
+    #[derive(Deserialize)]
+    struct File {
+        name: String,
+        browser_download_url: String,
+        size: u64,
+        /// "sha256:…"
+        digest: Option<String>,
     }
     let reply: Reply = serde_json::from_str(json).map_err(|e| format!("GitHub gave an unexpected answer: {e}"))?;
     let version =
         Version::parse(&reply.tag_name).ok_or_else(|| format!("GitHub has an odd version: {}", reply.tag_name))?;
-    Ok(Release { version })
+    let name = install::asset_name(version);
+    let asset = reply.assets.into_iter().find(|a| Some(&a.name) == name.as_ref()).and_then(|a| {
+        let sha256 = a.digest?.strip_prefix("sha256:")?.to_owned();
+        Some(Asset { url: a.browser_download_url, size: a.size, sha256 })
+    });
+    Ok(Release { version, asset })
 }
 
 #[cfg(test)]
@@ -153,8 +229,26 @@ mod tests {
     fn reads_the_latest_release() {
         let release = parse_release(r#"{"tag_name":"v1.2.3","draft":false,"assets":[]}"#).unwrap();
         assert_eq!(release.version, Version([1, 2, 3]));
+        assert_eq!(release.asset, None);
         assert!(parse_release(r#"{"message":"Not Found"}"#).is_err());
         assert!(parse_release(r#"{"tag_name":"nightly"}"#).is_err());
+    }
+
+    #[test]
+    fn finds_the_file_for_this_system() {
+        let Some(name) = install::asset_name(Version([1, 2, 3])) else { return };
+        let file = |name: &str, digest: Option<&str>| {
+            serde_json::json!({ "name": name, "browser_download_url": format!("https://x/{name}"), "size": 5, "digest": digest })
+        };
+        let asset = |digest: Option<&str>| {
+            let assets = [file("SHA256SUMS.txt", Some("sha256:00")), file(&name, digest)];
+            parse_release(&serde_json::json!({ "tag_name": "v1.2.3", "assets": assets }).to_string()).unwrap().asset
+        };
+        let expected = Asset { url: format!("https://x/{name}"), size: 5, sha256: "abcd".into() };
+        assert_eq!(asset(Some("sha256:abcd")), Some(expected));
+        // Never install what can't be verified.
+        assert_eq!(asset(None), None);
+        assert_eq!(asset(Some("md5:abcd")), None);
     }
 
     /// Needs internet: `cargo test live_check -- --ignored --nocapture`
