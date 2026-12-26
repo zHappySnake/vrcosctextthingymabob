@@ -24,7 +24,7 @@ pub struct Asset {
 /// Name of the release file for this system, as in `.github/workflows/release.yml`.
 pub fn asset_name(version: Version) -> Option<String> {
     let file = if cfg!(target_os = "macos") {
-        "macos-universal.zip"
+        "macos-universal.dmg"
     } else if cfg!(all(windows, target_arch = "x86_64")) {
         "windows-x86_64.zip"
     } else if cfg!(all(windows, target_arch = "x86")) {
@@ -198,13 +198,21 @@ fn replace(archive: &[u8], app: &Path) -> io::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn swap_app(archive: &[u8], app: &Path, work: &Path) -> io::Result<()> {
-    let zip = work.join("update.zip");
-    std::fs::write(&zip, archive)?;
-    // The release is packed with ditto too.
-    let unpacked = Command::new("ditto").args(["-x", "-k"]).arg(&zip).arg(work).status()?;
-    let new = work.join("VRCOSC.app");
-    if !unpacked.success() || !new.join("Contents/MacOS/vrcosc").is_file() {
+fn swap_app(image: &[u8], app: &Path, work: &Path) -> io::Result<()> {
+    let run = |command: &mut Command| match command.output()? {
+        out if out.status.success() => Ok(()),
+        out => Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_owned())),
+    };
+    let dmg = work.join("update.dmg");
+    std::fs::write(&dmg, image)?;
+    let volume = work.join("volume");
+    std::fs::create_dir(&volume)?;
+    run(Command::new("hdiutil").args(["attach", "-readonly", "-nobrowse", "-mountpoint"]).arg(&volume).arg(&dmg))?;
+    let new = work.join("new.app");
+    let copied = run(Command::new("ditto").arg(volume.join("VRCOSC.app")).arg(&new));
+    let _ = run(Command::new("hdiutil").args(["detach", "-force"]).arg(&volume));
+    copied?;
+    if !new.join("Contents/MacOS/vrcosc").is_file() {
         return Err(io::Error::other("the download has no app in it"));
     }
     let old = work.join("old.app");
@@ -291,6 +299,36 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(&exe).unwrap().permissions().mode() & 0o777, 0o755);
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Runs in the release workflow.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn replaces_the_app() {
+        let dir = std::env::temp_dir().join(format!("vrcosc-install-test-{}", std::process::id()));
+        let make = |app: &Path, content: &str| {
+            std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+            std::fs::write(app.join("Contents/MacOS/vrcosc"), content).unwrap();
+        };
+        let app = dir.join("My chatbox.app");
+        make(&app, "old");
+        make(&dir.join("image/VRCOSC.app"), "new");
+        let dmg = dir.join("release.dmg");
+        let pack = || {
+            let mut hdiutil = Command::new("hdiutil");
+            hdiutil.args(["create", "-volname", "VRCOSC", "-fs", "HFS+", "-format", "UDZO", "-ov", "-srcfolder"]);
+            hdiutil.arg(dir.join("image")).arg(&dmg).status().unwrap().success()
+        };
+        // It sometimes fails with "Resource busy" on GitHub's runners.
+        assert!((0..5).any(|_| pack() || { std::thread::sleep(Duration::from_secs(3)); false }));
+
+        let program = || std::fs::read_to_string(app.join("Contents/MacOS/vrcosc")).unwrap();
+        assert!(replace(b"nonsense", &app).is_err());
+        assert_eq!(program(), "old");
+        replace(&std::fs::read(&dmg).unwrap(), &app).unwrap();
+        assert_eq!(program(), "new");
+        assert!(!dir.join(".vrcosc-update").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

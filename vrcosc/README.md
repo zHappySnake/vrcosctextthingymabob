@@ -57,7 +57,7 @@ The app asks GitHub for the newest release when it starts and then once a day. I
 
 - The download is checked against the checksum GitHub lists for it. If anything fails, the version you have stays as it was.
 - The app needs permission to replace its own file. If it's in a system folder, download the new version yourself.
-- On macOS, move the app out of your Downloads folder first, for example to Applications.
+- On macOS, the app has to be in Applications or another folder, not opened from the `.dmg`.
 - The Chrome extension isn't updated with it. Get that from the [releases page](https://github.com/zHappySnake/vrcosctextthingymabob/releases).
 
 **Menu → Updates** shows your version, checks right away, and turns the automatic check off.
