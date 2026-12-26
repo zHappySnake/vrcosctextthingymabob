@@ -169,6 +169,8 @@ pub struct Settings {
     pub weather_units: crate::weather::Units,
     /// Receive heart rate over Bluetooth.
     pub heart_rate: bool,
+    /// Look for a new version on start and once a day.
+    pub check_updates: bool,
     /// The welcome tour was finished or skipped.
     pub tour_done: bool,
 }
@@ -185,6 +187,7 @@ impl Default for Settings {
             weather_location: String::new(),
             weather_units: crate::weather::Units::Metric,
             heart_rate: true,
+            check_updates: true,
             tour_done: false,
         }
     }

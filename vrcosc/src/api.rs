@@ -77,12 +77,13 @@ pub fn spawn() {
     std::thread::Builder::new()
         .name("api".into())
         .spawn(|| {
-            let listener = match TcpListener::bind(("127.0.0.1", PORT)) {
-                Ok(l) => l,
-                Err(e) => {
-                    STATE.lock().unwrap().listening = Some(Err(format!("port {PORT}: {e}")));
-                    return;
+            // After an update, the old version may still have the port for a moment.
+            let listener = loop {
+                match TcpListener::bind(("127.0.0.1", PORT)) {
+                    Ok(l) => break l,
+                    Err(e) => STATE.lock().unwrap().listening = Some(Err(format!("port {PORT}: {e}"))),
                 }
+                std::thread::sleep(Duration::from_secs(2));
             };
             STATE.lock().unwrap().listening = Some(Ok(()));
             for stream in listener.incoming().flatten() {
