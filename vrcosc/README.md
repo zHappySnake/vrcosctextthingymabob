@@ -23,7 +23,7 @@ From top to bottom, the window shows:
 Everything else is in a menu:
 
 - **Menu**: add a message, undo and redo, loop length, *Send to VRChat* (turn it off to try a loop out without anyone seeing it), the OSC connection and [updates](#updates).
-- **Insert**: every variable with its current value, emoji, and the setup for weather and heart rate.
+- **Insert**: every variable with its current value, emoji, and the setup for weather, heart rate and YTMDesktop.
 - **Options**, or **right-click** a message: exact times, duplicate, delete, and hiding text that has no data.
 
 Working with the loop:
@@ -84,12 +84,13 @@ Write `{{Name}}` in a clip. Stats are sampled once a second in the background.
 | `{{Heartbeat}}` | `72` | Heart rate in bpm. See [Heart rate](#heart-rate) |
 | `{{TrackerBattery}}` | `78` | Average charge of your active SlimeVR trackers in %. See [SlimeVR trackers](#slimevr-trackers) |
 | `{{TrackersActive}}`, `{{TrackersTotal}}` | `5`, `6` | SlimeVR trackers sending data, and all seen since the server started |
+| `{{HMDBattery}}` | `64` | Charge of your VR headset in %. See [Headset battery](#headset-battery) |
 | `{{Uptime}}` | `3h 12m` | Time since boot |
 | `{{CPU}}`, `{{CPUTemp}}`, `{{CPUName}}` | `23`, `54`, `AMD Ryzen 5 5600X…` | Usage in %, temperature in °C |
 | `{{RAMUsed}}`, `{{RAMFree}}`, `{{RAMTotal}}`, `{{RAMPercent}}` | `12.3`, `19.0`, `31.3`, `39` | GB, except `Percent` |
 | `{{SwapUsed}}`, `{{SwapTotal}}`, `{{SwapPercent}}` | `0.5`, `8.0`, `6` | GB, except `Percent` |
 | `{{GPU}}`, `{{GPUName}}` | `87`, `NVIDIA GeForce RTX 3060 Ti` | Usage in % |
-| `{{CurrentSong}}` | `Rick Astley – Never Gonna Give You Up` | Needs the [Spotify extension](../spotify-extension/README.md). Song variables are empty when nothing plays |
+| `{{CurrentSong}}` | `Rick Astley – Never Gonna Give You Up` | Needs the [Spotify extension](../spotify-extension/README.md) or [YTMDesktop](#ytmdesktop). Song variables are empty when nothing plays |
 | `{{Song}}`, `{{Artist}}`, `{{Album}}` | | |
 | `{{SongElapsed}}`, `{{SongLength}}`, `{{SongRemaining}}` | `1:23`, `3:45`, `2:22` | |
 | `{{SongProgress}}`, `{{SongBar}}`, `{{SongStatus}}` | `37`, `━━━●──────`, `▶` | `{{SongBar\|20}}` for a longer bar (2 to 40) |
@@ -134,6 +135,26 @@ Start SlimeVR Server on this computer; the app finds it by itself. For example, 
 - SteamVR headsets, controllers and Vive trackers aren't counted.
 - The variables show `N/A` while SlimeVR Server isn't running. `{{TrackerBattery}}` also does when no active tracker reports its charge.
 
+## Headset battery
+
+Start your VR runtime on this computer; the app finds it by itself. For example, `[[🥽 {{HMDBattery}}%]]` shows `🥽 64%`, or nothing outside VR.
+
+- **SteamVR** works on Windows and on 64-bit Intel/AMD Linux. **WiVRn** and **Monado** work on Linux, if they are the active OpenXR runtime.
+- The app never starts a runtime.
+- The variable shows `N/A` while none is running, and for headsets that don't report a battery, such as wired ones.
+
+## YTMDesktop
+
+Song variables also work with [YTMDesktop](https://ytmdesktop.app), the YouTube Music desktop app:
+
+1. In YTMDesktop's settings, under **Integrations**, turn on **Companion server** and **Enable companion authorization**.
+2. In the **Music** tab of the Insert menu, click **Connect YTMDesktop**.
+3. YTMDesktop asks whether to allow it. Check that both show the same code, and allow it within 30 seconds.
+
+You only do this once; after that it connects by itself. The access token is stored in `~/.config/vrcosc/ytmdesktop-token`. **Disconnect YTMDesktop** deletes it; to revoke it as well, remove vrcosc from **Authorized companions** in YTMDesktop.
+
+If Spotify and YTMDesktop both have a song, the one that is playing is shown, and Spotify if both are.
+
 ## Local API
 
 The app listens on `127.0.0.1:9123` for the browser extension. It only accepts requests from browser extensions or local tools, never from web pages.
@@ -145,7 +166,7 @@ The app listens on `127.0.0.1:9123` for the browser extension. It only accepts r
 | `GET /v1/spotify` | Current song, with the position moved forward to now |
 | `GET /v1/status` | Health check |
 
-A song the extension stops updating is dropped after 90 seconds. The **Music** tab of the Insert menu shows whether the extension is connected.
+A song the extension stops updating is dropped after 90 seconds. The **Music** tab of the Insert menu shows the current song.
 
 ## Layout
 
@@ -159,6 +180,9 @@ A song the extension stops updating is dropped after 90 seconds. The **Music** t
 | `src/emoji.rs` | Emoji grid and insert-at-cursor helpers |
 | `src/heart.rs` | Bluetooth LE heart rate receiver |
 | `src/slimevr.rs` | SlimeVR Server client for tracker count and battery |
+| `src/headset.rs` | Headset battery from SteamVR, WiVRn or Monado |
+| `src/ytmdesktop.rs` | YTMDesktop companion server client |
+| `src/music.rs` | Picks the current song from Spotify and YTMDesktop |
 | `src/update.rs` | Checks GitHub for a newer version |
 | `src/install.rs` | Downloads a release and replaces the app with it |
 | `src/weather.rs` | Open-Meteo weather fetcher and cache |

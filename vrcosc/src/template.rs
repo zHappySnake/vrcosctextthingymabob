@@ -2,7 +2,7 @@
 //! and `lookup`.
 
 use crate::model::{MAX_CHARS, MAX_LINES};
-use crate::{api, heart, slimevr, sysstats, weather};
+use crate::{headset, heart, music, slimevr, sysstats, weather};
 use std::ops::Range;
 
 /// Where a variable gets its data.
@@ -13,11 +13,13 @@ pub enum Source {
     Music,
     Heart,
     Trackers,
+    Headset,
     Computer,
 }
 
 impl Source {
-    pub const ALL: [Self; 6] = [Self::Time, Self::Weather, Self::Music, Self::Heart, Self::Trackers, Self::Computer];
+    pub const ALL: [Self; 7] =
+        [Self::Time, Self::Weather, Self::Music, Self::Heart, Self::Trackers, Self::Headset, Self::Computer];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -26,6 +28,7 @@ impl Source {
             Self::Music => "Music",
             Self::Heart => "Heart rate",
             Self::Trackers => "Trackers",
+            Self::Headset => "Headset",
             Self::Computer => "Computer",
         }
     }
@@ -58,6 +61,7 @@ pub const VARIABLES: &[VarInfo] = &[
     VarInfo { name: "TrackerBattery", source: Source::Trackers, description: "Average SlimeVR tracker charge in % (78)" },
     VarInfo { name: "TrackersActive", source: Source::Trackers, description: "SlimeVR trackers sending data (5)" },
     VarInfo { name: "TrackersTotal", source: Source::Trackers, description: "SlimeVR trackers seen since the server started (6)" },
+    VarInfo { name: "HMDBattery", source: Source::Headset, description: "VR headset charge in % (64), from SteamVR, WiVRn or Monado" },
     VarInfo { name: "Uptime", source: Source::Computer, description: "Time since boot (3h 12m)" },
     VarInfo { name: "CPU", source: Source::Computer, description: "CPU usage in % (23)" },
     VarInfo { name: "CPUTemp", source: Source::Computer, description: "CPU temperature in °C (54)" },
@@ -75,7 +79,7 @@ pub const VARIABLES: &[VarInfo] = &[
     VarInfo { name: "VRAMFree", source: Source::Computer, description: "VRAM free, GB (2.9)" },
     VarInfo { name: "VRAMTotal", source: Source::Computer, description: "VRAM size, GB (8.0)" },
     VarInfo { name: "VRAMPercent", source: Source::Computer, description: "VRAM in use, % (64)" },
-    VarInfo { name: "CurrentSong", source: Source::Music, description: "Artist – Title from Spotify (needs the extension). Empty when nothing plays" },
+    VarInfo { name: "CurrentSong", source: Source::Music, description: "Artist – Title from Spotify or YTMDesktop. Empty when nothing plays" },
     VarInfo { name: "Song", source: Source::Music, description: "Song title" },
     VarInfo { name: "Artist", source: Source::Music, description: "Song artist(s)" },
     VarInfo { name: "Album", source: Source::Music, description: "Song album" },
@@ -120,7 +124,7 @@ fn lookup(expr: &str) -> Option<String> {
                 None => 10,
                 Some(a) => a.parse::<usize>().ok().filter(|w| (2..=40).contains(w))?,
             };
-            Some(api::song().and_then(|s| Some(progress_bar(s.position_ms()?, s.update.duration_ms?, width))).unwrap_or_default())
+            Some(music::song().and_then(|s| Some(progress_bar(s.position_ms()?, s.update.duration_ms?, width))).unwrap_or_default())
         }
         "Weather" | "WeatherIcon" | "Condition" | "Temp" | "FeelsLike" | "TempHigh" | "TempLow" | "Humidity"
         | "Wind" | "Sunrise" | "Sunset" | "WeatherPlace" => Some(weather_var(name, arg)),
@@ -129,6 +133,7 @@ fn lookup(expr: &str) -> Option<String> {
         "TrackerBattery" => Some(tracker_stat(|t| t.battery.map(usize::from))),
         "TrackersActive" => Some(tracker_stat(|t| Some(t.active))),
         "TrackersTotal" => Some(tracker_stat(|t| Some(t.total))),
+        "HMDBattery" => Some(headset::headset().and_then(|h| h.battery).map_or_else(|| NA.into(), |b| b.to_string())),
         _ => song_var(name).or_else(|| stat(name)),
     }
 }
@@ -239,7 +244,7 @@ fn song_var(name: &str) -> Option<String> {
     if !NAMES.contains(&name) {
         return None;
     }
-    let Some(s) = api::song() else { return Some(String::new()) };
+    let Some(s) = music::song() else { return Some(String::new()) };
     let u = &s.update;
     let pos = s.position_ms();
     let opt = |v: Option<String>| v.unwrap_or_default();
@@ -412,6 +417,7 @@ pub fn clamp_to_chatbox(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api;
 
     #[test]
     fn keeps_unknown_and_plain_text() {
@@ -506,6 +512,7 @@ mod tests {
         // No sensor in tests.
         assert_eq!(render("{{Heartbeat}}"), NA);
         assert_eq!(render("{{TrackerBattery}} {{TrackersActive}}/{{TrackersTotal}}"), "N/A N/A/N/A");
+        assert_eq!(render("{{HMDBattery}}"), NA);
     }
 
     #[test]

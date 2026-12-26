@@ -3480,6 +3480,7 @@ dependencies = [
  "flatbuffers",
  "flate2",
  "futures-util",
+ "libloading",
  "serde",
  "serde_json",
  "sha2",

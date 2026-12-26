@@ -6,9 +6,11 @@ mod app;
 mod editor;
 mod emoji;
 mod engine;
+mod headset;
 mod heart;
 mod install;
 mod model;
+mod music;
 mod osc;
 mod palette;
 mod slimevr;
@@ -20,6 +22,7 @@ mod timeline;
 mod tour;
 mod update;
 mod weather;
+mod ytmdesktop;
 
 use eframe::egui;
 use std::sync::{Arc, Mutex};
@@ -38,6 +41,8 @@ fn main() -> eframe::Result {
     api::spawn();
     heart::spawn();
     slimevr::spawn();
+    headset::spawn();
+    ytmdesktop::spawn();
     update::spawn();
     engine::spawn(shared.clone());
 
