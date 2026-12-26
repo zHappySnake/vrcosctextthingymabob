@@ -5,7 +5,7 @@ use crate::model::{Clip, MIN_LENGTH, Project, SaveFile, Shared};
 use crate::palette::Palette;
 use crate::timeline::{NEW_CLIP_LEN, Timeline};
 use crate::tour::{Places, Tour};
-use crate::{heart, stage, template, theme, weather};
+use crate::{heart, stage, template, theme, update, weather};
 use eframe::egui::{self, Frame, Margin, Popup, util::undoer::Undoer};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -90,6 +90,7 @@ impl App {
         ui.checkbox(&mut s.settings.enabled, "Send to VRChat")
             .on_hover_text("Turn off to try the loop out without anyone seeing it.");
         ui.collapsing("Connection", |ui| stage::connection_settings(ui, &mut s.settings));
+        ui.collapsing("Updates", |ui| stage::update_settings(ui, &mut s.settings));
         ui.separator();
         if theme::menu_item(ui, true, "Welcome tour", "") {
             self.tour.start();
@@ -291,6 +292,11 @@ impl eframe::App for App {
         self.history.feed_state(ctx.input(|i| i.time), &s.project);
         drop(guard);
         self.autosave(false);
+
+        // `main` starts the new version once the window is closed.
+        if update::install_status() == update::Install::Done {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
 
         // Keep the UI ticking: smooth while playing, once a second otherwise (for clock vars).
         let playing = self.shared.lock().unwrap().playback.playing;

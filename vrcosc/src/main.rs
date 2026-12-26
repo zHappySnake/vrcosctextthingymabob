@@ -7,6 +7,7 @@ mod editor;
 mod emoji;
 mod engine;
 mod heart;
+mod install;
 mod model;
 mod osc;
 mod palette;
@@ -17,6 +18,7 @@ mod template;
 mod theme;
 mod timeline;
 mod tour;
+mod update;
 mod weather;
 
 use eframe::egui;
@@ -26,6 +28,7 @@ fn main() -> eframe::Result {
     let saved = app::load();
     weather::configure(&saved.settings.weather_location, saved.settings.weather_units);
     heart::set_enabled(saved.settings.heart_rate);
+    update::set_automatic(saved.settings.check_updates);
     let shared = Arc::new(Mutex::new(model::Shared {
         project: saved.project,
         settings: saved.settings,
@@ -35,6 +38,7 @@ fn main() -> eframe::Result {
     api::spawn();
     heart::spawn();
     slimevr::spawn();
+    update::spawn();
     engine::spawn(shared.clone());
 
     let options = eframe::NativeOptions {
@@ -45,8 +49,10 @@ fn main() -> eframe::Result {
             .with_min_inner_size([640.0, 500.0]),
         ..Default::default()
     };
-    eframe::run_native("vrcosc", options, Box::new(|cc| {
+    let result = eframe::run_native("vrcosc", options, Box::new(|cc| {
         theme::install(&cc.egui_ctx);
         Ok(Box::new(app::App::new(shared)))
-    }))
+    }));
+    update::restart_if_installed();
+    result
 }
