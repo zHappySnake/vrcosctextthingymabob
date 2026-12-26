@@ -1,4 +1,4 @@
-//! The Insert menu: everything that can go into a message, with its value right now. Each source's
+//! The Add live info and Emoji menus: everything that can go into a message, with its value right now. Each source's
 //! setup and connection state sits above its variables.
 
 use crate::emoji::EmojiPicker;
@@ -7,7 +7,7 @@ use crate::template::{self, Source, VARIABLES, VarInfo};
 use crate::{api, heart, slimevr, theme, weather};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, ScrollArea, Sense, TextEdit, Vec2, WidgetInfo,
-    Role,
+    Role, text::{LayoutJob, TextFormat},
 };
 
 const ROW_H: f32 = 27.0;
@@ -15,28 +15,38 @@ const ROW_H: f32 = 27.0;
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
     Source(Source),
-    Emoji,
+    /// Choosing which of the others to show.
+    More,
 }
+
+/// Shown only after "Show all", so the usual ones are easy to find.
+const RARE: [&str; 28] = [
+    "Condition", "FeelsLike", "TempHigh", "TempLow", "Humidity", "Wind", "Sunrise", "Sunset", "WeatherPlace", "Album",
+    "SongElapsed", "SongLength", "SongRemaining", "SongProgress", "SongStatus", "CPUName", "RAMUsed", "RAMFree", "RAMTotal",
+    "SwapUsed", "SwapTotal", "SwapPercent", "GPUName", "VRAMUsed", "VRAMFree", "VRAMTotal", "VRAMPercent", "TrackersTotal",
+];
 
 pub struct Palette {
     tab: Tab,
+    show_all: bool,
     search: String,
     emoji: EmojiPicker,
+    emoji_search: String,
 }
 
 impl Default for Palette {
     fn default() -> Self {
-        Self { tab: Tab::Source(Source::Time), search: String::new(), emoji: EmojiPicker::default() }
+        Self { tab: Tab::Source(Source::Time), show_all: false, search: String::new(), emoji: EmojiPicker::default(), emoji_search: String::new() }
     }
 }
 
 /// Connection state of a source: a line of text and its colour.
-fn status(source: Source, settings: &Settings) -> Option<(String, Color32)> {
+fn status(source: Source) -> Option<(String, Color32)> {
     let waiting = |s: &str| (s.to_owned(), theme::MUTED);
     Some(match source {
         Source::Time | Source::Computer => return None,
         Source::Weather => match weather::get(None) {
-            None => waiting("Set a location to use these."),
+            None => waiting("Type your city above to use these."),
             Some(weather::Entry::Loading) => waiting("Fetching the weather…"),
             Some(weather::Entry::Ready(w)) => (format!("Weather for {}", w.place), theme::OK),
             Some(weather::Entry::Failed(e)) => (e, theme::WARN),
@@ -50,7 +60,6 @@ fn status(source: Source, settings: &Settings) -> Option<(String, Color32)> {
             }
             (_, None) => waiting("Nothing playing. Needs the Spotify extension in Chrome."),
         },
-        Source::Heart if !settings.heart_rate => waiting("Bluetooth is off."),
         Source::Heart => match heart::status() {
             heart::Status::Off => waiting("Off"),
             heart::Status::Searching => waiting("Looking for a sensor. With an Apple Watch, start broadcasting in HeartCast."),
@@ -74,25 +83,42 @@ impl Palette {
         self.tab = Tab::Source(source);
     }
 
-    /// Returns the text to insert, if something was clicked.
-    pub fn show(&mut self, ui: &mut egui::Ui, settings: &mut Settings) -> Option<String> {
-        ui.horizontal(|ui| {
-            ui.add(TextEdit::singleline(&mut self.search).hint_text("Search live values and emoji").desired_width(f32::INFINITY));
-        });
+    /// Live info. Returns the text to insert, if something was clicked.
+    pub fn live(&mut self, ui: &mut egui::Ui, settings: &mut Settings) -> Option<String> {
+        ui.add(TextEdit::singleline(&mut self.search).hint_text("Search, for example: song").desired_width(f32::INFINITY));
         ui.add_space(2.0);
 
+        let picked = self.pick(ui, settings)?;
+        // Search finds everything, so picking something is also a way to start using it.
+        settings.set_uses(picked.source, true);
+        self.open(picked.source);
+        Some(format!("{{{{{}}}}}", picked.name))
+    }
+
+    fn pick(&mut self, ui: &mut egui::Ui, settings: &mut Settings) -> Option<&'static VarInfo> {
         let query = self.search.trim().to_lowercase();
         if !query.is_empty() {
-            return self.results(ui, &query);
+            let has = |text: &str| text.to_lowercase().contains(&query);
+            let found: Vec<_> = VARIABLES.iter().filter(|v| has(v.name) || has(v.label) || has(v.description)).collect();
+            if found.is_empty() {
+                ui.label(RichText::new("Nothing with that name.").small().color(theme::MUTED));
+            }
+            return list(ui, "found", found.into_iter());
         }
 
+        let used: Vec<_> = Source::ALL.into_iter().filter(|&s| settings.uses(s)).collect();
+        if let Tab::Source(s) = self.tab
+            && !used.contains(&s)
+        {
+            self.tab = used.first().map_or(Tab::More, |&s| Tab::Source(s));
+        }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
-            let tabs = Source::ALL.map(Tab::Source).into_iter().chain([Tab::Emoji]);
-            for tab in tabs {
+            let more = (used.len() < Source::ALL.len() || self.tab == Tab::More).then_some(Tab::More);
+            for tab in used.into_iter().map(Tab::Source).chain(more) {
                 let (label, color) = match tab {
+                    Tab::More => ("More…", theme::TEXT),
                     Tab::Source(s) => (s.label(), theme::source(s)),
-                    Tab::Emoji => ("Emoji", theme::TEXT),
                 };
                 let on = self.tab == tab;
                 let text = RichText::new(label).color(if on { theme::WELL } else { color });
@@ -105,36 +131,55 @@ impl Palette {
         ui.add_space(4.0);
 
         match self.tab {
-            Tab::Emoji => self.emoji.show(ui).map(str::to_owned),
+            Tab::More => {
+                ScrollArea::vertical().id_salt("more").auto_shrink([false, false]).show(ui, |ui| choices(ui, settings));
+                None
+            }
             Tab::Source(source) => {
                 setup(ui, source, settings);
-                ScrollArea::vertical()
-                    .id_salt(source.label())
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| rows(ui, VARIABLES.iter().filter(|v| v.source == source)))
-                    .inner
+                let rare = |v: &VarInfo| RARE.contains(&v.name);
+                let all = || VARIABLES.iter().filter(move |v| v.source == source);
+                let show_all = &mut self.show_all;
+                ScrollArea::vertical().id_salt(source.label()).auto_shrink([false, false]).show(ui, |ui| {
+                    let picked = rows(ui, all().filter(|v| *show_all || !rare(v)));
+                    if all().any(rare) {
+                        ui.add_space(6.0);
+                        if ui.button(if *show_all { "Show fewer" } else { "Show all" }).clicked() {
+                            *show_all = !*show_all;
+                        }
+                    }
+                    picked
+                })
+                .inner
             }
         }
     }
 
-    fn results(&mut self, ui: &mut egui::Ui, query: &str) -> Option<String> {
-        let found: Vec<_> = VARIABLES
-            .iter()
-            .filter(|v| v.name.to_lowercase().contains(query) || v.description.to_lowercase().contains(query))
-            .collect();
-        let mut picked = None;
-        if !found.is_empty() {
-            let height = (found.len() as f32 * ROW_H).min(ui.available_height() * 0.6);
-            picked = ScrollArea::vertical()
-                .id_salt("found")
-                .max_height(height)
-                .auto_shrink([false, true])
-                .show(ui, |ui| rows(ui, found.iter().copied()))
-                .inner;
-            ui.add_space(6.0);
-        }
-        picked.or(self.emoji.search(ui, query).map(str::to_owned))
+    /// Returns the emoji that was clicked, if any.
+    pub fn emoji(&mut self, ui: &mut egui::Ui) -> Option<String> {
+        ui.add(TextEdit::singleline(&mut self.emoji_search).hint_text("Search emoji").desired_width(f32::INFINITY));
+        ui.add_space(2.0);
+        let query = self.emoji_search.trim().to_lowercase();
+        let picked = if query.is_empty() { self.emoji.show(ui) } else { self.emoji.search(ui, &query) };
+        picked.map(str::to_owned)
     }
+}
+
+/// Which kinds of live info to use. What isn't ticked stays out of the way.
+pub fn choices(ui: &mut egui::Ui, settings: &mut Settings) {
+    for source in Source::ALL {
+        let mut on = settings.uses(source);
+        let mut label = LayoutJob::default();
+        label.append(source.label(), 0.0, TextFormat::simple(FontId::proportional(14.0), theme::source(source)));
+        label.append(&format!("\n{}", source.about()), 0.0, TextFormat::simple(FontId::proportional(12.0), theme::MUTED));
+        if ui.checkbox(&mut on, label).changed() {
+            settings.set_uses(source, on);
+        }
+    }
+}
+
+fn list(ui: &mut egui::Ui, id: &str, vars: impl Iterator<Item = &'static VarInfo>) -> Option<&'static VarInfo> {
+    ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| rows(ui, vars)).inner
 }
 
 fn setup(ui: &mut egui::Ui, source: Source, settings: &mut Settings) {
@@ -148,31 +193,26 @@ fn setup(ui: &mut egui::Ui, source: Source, settings: &mut Settings) {
                 ui.selectable_value(&mut settings.weather_units, weather::Units::Imperial, "°F").on_hover_text("°F and mph");
             });
         }
-        Source::Heart => {
-            if ui.checkbox(&mut settings.heart_rate, "Receive over Bluetooth").changed() {
-                heart::set_enabled(settings.heart_rate);
-            }
-        }
         _ => {}
     }
     let tip = match source {
-        Source::Time => Some("For another time zone, write {{Time|Europe/Berlin}}."),
-        Source::Computer => Some("Numbers come without units, so add your own."),
+        Source::Time => Some("For another time zone, add it like this: {{Time|Europe/Berlin}}."),
+        Source::Computer => Some("Only the number is added, so type % or GB after it yourself."),
         _ => None,
     };
-    if let Some((text, color)) = status(source, settings).or(tip.map(|t| (t.to_owned(), theme::MUTED))) {
+    if let Some((text, color)) = status(source).or(tip.map(|t| (t.to_owned(), theme::MUTED))) {
         ui.add(egui::Label::new(RichText::new(text).small().color(color)).wrap());
     }
     ui.add_space(4.0);
 }
 
 /// One clickable line per variable: its name, and what it would show now.
-fn rows<'a>(ui: &mut egui::Ui, vars: impl Iterator<Item = &'a VarInfo>) -> Option<String> {
+fn rows(ui: &mut egui::Ui, vars: impl Iterator<Item = &'static VarInfo>) -> Option<&'static VarInfo> {
     let mut picked = None;
     ui.spacing_mut().item_spacing.y = 0.0;
     for v in vars {
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
-        resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), format!("Insert {}", v.name)));
+        resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), format!("Add {}", v.label)));
         if !ui.is_rect_visible(rect) {
             continue;
         }
@@ -182,24 +222,34 @@ fn rows<'a>(ui: &mut egui::Ui, vars: impl Iterator<Item = &'a VarInfo>) -> Optio
         }
         let y = rect.center().y;
         let name =
-            painter.text(Pos2::new(rect.min.x + 8.0, y), Align2::LEFT_CENTER, v.name, FontId::proportional(14.0), theme::source(v.source));
+            painter.text(Pos2::new(rect.min.x + 8.0, y), Align2::LEFT_CENTER, v.label, FontId::proportional(14.0), theme::source(v.source));
         let (value, color) = match template::value(v.name) {
             Some(value) => (value, theme::TEXT),
-            None => ("no data".to_owned(), theme::MUTED),
+            None => ("nothing right now".to_owned(), theme::MUTED),
         };
         let room = Rect::from_min_max(Pos2::new(name.max.x + 16.0, rect.min.y), rect.max - Vec2::new(8.0, 0.0));
         let galley = one_line(ui, &value, color, room.width());
         painter.galley(Pos2::new(room.max.x - galley.size().x, y - galley.size().y / 2.0), galley, color);
         if resp.on_hover_text(v.description).clicked() {
-            picked = Some(format!("{{{{{}}}}}", v.name));
+            picked = Some(v);
         }
     }
     picked
 }
 
 fn one_line(ui: &egui::Ui, text: &str, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::simple(text.to_owned(), FontId::proportional(13.0), color, width.max(20.0));
+    let mut job = LayoutJob::simple(text.to_owned(), FontId::proportional(13.0), color, width.max(20.0));
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
     ui.painter().layout_job(job)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rare_ones_exist() {
+        assert!(RARE.iter().all(|name| VARIABLES.iter().any(|v| v.name == *name)));
+    }
 }

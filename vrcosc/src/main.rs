@@ -7,6 +7,7 @@ mod editor;
 mod emoji;
 mod engine;
 mod heart;
+mod messages;
 mod model;
 mod osc;
 mod palette;
@@ -25,7 +26,7 @@ use std::sync::{Arc, Mutex};
 fn main() -> eframe::Result {
     let saved = app::load();
     weather::configure(&saved.settings.weather_location, saved.settings.weather_units);
-    heart::set_enabled(saved.settings.heart_rate);
+    heart::set_enabled(saved.settings.uses(template::Source::Heart));
     let shared = Arc::new(Mutex::new(model::Shared {
         project: saved.project,
         settings: saved.settings,

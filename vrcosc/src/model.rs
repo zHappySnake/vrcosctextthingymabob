@@ -1,3 +1,4 @@
+use crate::template::{self, Source};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
@@ -38,10 +39,9 @@ pub struct Project {
 
 impl Default for Project {
     fn default() -> Self {
-        let mut p = Self { length: 30.0, clips: Vec::new(), next_id: 1 };
-        p.add_clip(0, 0.0, 10.0, "Hello from the timeline!".into());
+        let mut p = Self { length: 20.0, clips: Vec::new(), next_id: 1 };
+        p.add_clip(0, 0.0, 10.0, "Hello!".into());
         p.add_clip(0, 10.0, 10.0, "It's {{Time}} for me".into());
-        p.add_clip(0, 20.0, 10.0, "Now playing: {{CurrentSong}}".into());
         p
     }
 }
@@ -151,13 +151,80 @@ impl Project {
     }
 }
 
+/// Editing as a plain list, where messages follow each other without gaps and the loop is as long as all of them.
+impl Project {
+    /// Whether the list can show this project without changing it.
+    pub fn is_list(&self) -> bool {
+        let same = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        let mut at = 0.0;
+        for c in &self.clips {
+            if c.layer != 0 || !same(c.start, at) {
+                return false;
+            }
+            at = c.end();
+        }
+        self.clips.is_empty() || same(self.length, at.max(MIN_LENGTH))
+    }
+
+    /// Turn any project into a list: one layer, in order of start time, no gaps.
+    pub fn line_up(&mut self) {
+        self.clips.sort_by(|a, b| a.start.total_cmp(&b.start).then(b.layer.cmp(&a.layer)));
+        self.arrange();
+    }
+
+    /// Give the messages their times from the order they're in.
+    fn arrange(&mut self) {
+        let mut at = 0.0;
+        for c in &mut self.clips {
+            (c.layer, c.start) = (0, at);
+            at = c.end();
+        }
+        if !self.clips.is_empty() {
+            self.length = at.max(MIN_LENGTH);
+        }
+    }
+
+    pub fn index(&self, id: u64) -> Option<usize> {
+        self.clips.iter().position(|c| c.id == id)
+    }
+
+    /// Add a message to the list at `index`, or at the end when that's past it.
+    pub fn list_add(&mut self, index: usize, duration: f64, text: String) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.clips.insert(index.min(self.clips.len()), Clip { id, layer: 0, start: 0.0, duration, text });
+        self.arrange();
+        id
+    }
+
+    /// Swap a message with the one before or after it.
+    pub fn list_move(&mut self, id: u64, down: bool) {
+        let Some(from) = self.index(id) else { return };
+        let to = if down { Some(from + 1) } else { from.checked_sub(1) };
+        if let Some(to) = to.filter(|&to| to < self.clips.len()) {
+            self.clips.swap(from, to);
+            self.arrange();
+        }
+    }
+
+    pub fn list_set_duration(&mut self, id: u64, duration: f64) {
+        if let Some(c) = self.get_mut(id) {
+            c.duration = duration.max(MIN_CLIP);
+            self.arrange();
+        }
+    }
+
+    pub fn list_remove(&mut self, id: u64) {
+        self.remove(id);
+        self.arrange();
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Settings {
     pub host: String,
     pub port: u16,
-    /// Master switch for sending OSC.
-    pub enabled: bool,
     /// Play VRChat's notification sound when the text changes.
     pub notify_sound: bool,
     /// Minimum seconds between messages (VRChat spam protection).
@@ -167,10 +234,16 @@ pub struct Settings {
     /// Default place for weather variables ("Berlin", "Paris, US", "52.52, 13.41").
     pub weather_location: String,
     pub weather_units: crate::weather::Units,
-    /// Receive heart rate over Bluetooth.
-    pub heart_rate: bool,
-    /// The welcome tour was finished or skipped.
-    pub tour_done: bool,
+    /// The kinds of live info this person wants. The app doesn't bring up the others, and only looks for a heart rate
+    /// sensor when that's one of them. `None` in files from before there was a choice.
+    pub uses: Option<Vec<Source>>,
+    /// Only read from older files, which had a switch for it.
+    #[serde(skip_serializing)]
+    heart_rate: bool,
+    /// Show the timeline instead of the list of messages.
+    pub timeline: bool,
+    /// The last version of the welcome tour that was finished or skipped.
+    pub tour_seen: u32,
 }
 
 impl Default for Settings {
@@ -178,14 +251,15 @@ impl Default for Settings {
         Self {
             host: "127.0.0.1".into(),
             port: 9000,
-            enabled: true,
             notify_sound: false,
             min_interval: 1.5,
             keepalive: 10.0,
             weather_location: String::new(),
             weather_units: crate::weather::Units::Metric,
+            uses: None,
             heart_rate: true,
-            tour_done: false,
+            timeline: false,
+            tour_seen: 0,
         }
     }
 }
@@ -194,18 +268,53 @@ impl Settings {
     pub fn target(&self) -> String {
         format!("{}:{}", self.host, self.port)
     }
+
+    pub fn uses(&self, source: Source) -> bool {
+        self.uses.as_ref().is_some_and(|u| u.contains(&source))
+    }
+
+    pub fn set_uses(&mut self, source: Source, on: bool) {
+        let uses = self.uses.get_or_insert_default();
+        uses.retain(|&s| s != source);
+        if on {
+            uses.push(source);
+        }
+    }
+
+    /// Without a choice yet, start with the time and whatever is set up or in a message already.
+    pub fn guess_uses(&mut self, project: &Project) {
+        if self.uses.is_some() {
+            return;
+        }
+        let in_messages: Vec<_> = project.clips.iter().flat_map(|c| template::sources(&c.text)).collect();
+        let used = |s: &Source| match s {
+            Source::Time => true,
+            Source::Heart => self.heart_rate && in_messages.contains(s),
+            Source::Weather => !self.weather_location.trim().is_empty() || in_messages.contains(s),
+            _ => in_messages.contains(s),
+        };
+        self.uses = Some(Source::ALL.into_iter().filter(used).collect());
+    }
+
+    /// Put the address and timing back to what works for almost everyone.
+    pub fn reset_connection(&mut self) {
+        let Self { host, port, min_interval, keepalive, .. } = Self::default();
+        *self = Self { host, port, min_interval, keepalive, ..self.clone() };
+    }
 }
 
 /// Playback clock. Position is derived from an anchor so it's exact regardless of tick rate.
 pub struct Playback {
     pub playing: bool,
+    /// Send to VRChat while playing. Otherwise it's a preview that only the app shows.
+    pub live: bool,
     anchor: Instant,
     anchor_pos: f64,
 }
 
 impl Default for Playback {
     fn default() -> Self {
-        Self { playing: false, anchor: Instant::now(), anchor_pos: 0.0 }
+        Self { playing: false, live: false, anchor: Instant::now(), anchor_pos: 0.0 }
     }
 }
 
@@ -222,6 +331,15 @@ impl Playback {
     pub fn seek(&mut self, pos: f64) {
         self.anchor_pos = pos;
         self.anchor = Instant::now();
+    }
+
+    pub fn sending(&self) -> bool {
+        self.playing && self.live
+    }
+
+    pub fn start(&mut self, live: bool, length: f64) {
+        self.live = live;
+        self.set_playing(true, length);
     }
 
     pub fn set_playing(&mut self, playing: bool, length: f64) {
@@ -320,6 +438,48 @@ mod tests {
     }
 
     #[test]
+    fn list_keeps_messages_back_to_back() {
+        let mut p = Project::default();
+        assert!(p.is_list());
+        let (hello, time) = (p.clips[0].id, p.clips[1].id);
+        let new = p.list_add(1, 5.0, "new".into());
+        let order = |p: &Project| p.clips.iter().map(|c| (c.id, c.start)).collect::<Vec<_>>();
+        assert_eq!((order(&p), p.length), (vec![(hello, 0.0), (new, 10.0), (time, 15.0)], 25.0));
+        p.list_move(new, false);
+        assert_eq!(order(&p), [(new, 0.0), (hello, 5.0), (time, 15.0)]);
+        // Already at the ends.
+        p.list_move(new, false);
+        p.list_move(time, true);
+        assert_eq!(order(&p), [(new, 0.0), (hello, 5.0), (time, 15.0)]);
+        p.list_set_duration(hello, 2.5);
+        p.list_remove(new);
+        assert_eq!((order(&p), p.length), (vec![(hello, 0.0), (time, 2.5)], 12.5));
+        p.list_remove(hello);
+        // A loop can't be as short as the shortest message.
+        p.list_set_duration(time, 0.0);
+        assert_eq!((p.clips[0].duration, p.length), (MIN_CLIP, MIN_LENGTH));
+        assert!(p.is_list());
+        p.list_remove(time);
+        assert!(p.is_list());
+    }
+
+    #[test]
+    fn only_lines_up_when_asked() {
+        // A gap, a used top layer, or a pause at the end need the timeline.
+        assert!(!proj().is_list());
+        let mut layered = Project::default();
+        layered.add_clip(1, 0.0, 5.0, "top".into());
+        assert!(!layered.is_list());
+        let longer = Project { length: 25.0, ..Project::default() };
+        assert!(!longer.is_list());
+
+        layered.line_up();
+        assert!(layered.is_list());
+        let texts: Vec<_> = layered.clips.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!((texts, layered.length), (vec!["top", "Hello!", "It's {{Time}} for me"], 25.0));
+    }
+
+    #[test]
     fn clips_without_a_layer_load_at_the_bottom() {
         let clip: Clip = serde_json::from_str(r#"{"id":1,"start":0.0,"duration":5.0,"text":"a"}"#).unwrap();
         assert_eq!(clip.layer, 0);
@@ -338,12 +498,29 @@ mod tests {
     }
 
     #[test]
+    fn guesses_what_an_older_file_uses() {
+        let guess = |json: &str| {
+            let mut file: SaveFile = serde_json::from_str(json).unwrap();
+            file.settings.guess_uses(&file.project);
+            file.settings.uses.unwrap()
+        };
+        assert_eq!(guess("{}"), [Source::Time]);
+        let clips = r#"{"length":5.0,"next_id":2,"clips":[{"id":1,"start":0.0,"duration":5.0,"text":"{{Heartbeat}} {{GPU}}"}]}"#;
+        let with = |settings: &str| guess(&format!(r#"{{"project":{clips},"settings":{settings}}}"#));
+        assert_eq!(with(r#"{"weather_location":"Berlin"}"#), [Source::Time, Source::Weather, Source::Heart, Source::Computer]);
+        // Bluetooth stays off for someone who turned it off.
+        assert_eq!(with(r#"{"heart_rate":false}"#), [Source::Time, Source::Computer]);
+        // A choice is never overruled.
+        assert!(with(r#"{"uses":[]}"#).is_empty());
+    }
+
+    #[test]
     fn save_file_round_trip_and_defaults() {
         let saved = serde_json::to_string(&SaveFile { project: proj(), settings: Settings::default() }).unwrap();
         let loaded: SaveFile = serde_json::from_str(&saved).unwrap();
         assert_eq!(loaded.project.clips.len(), 2);
         // Settings missing from an older file get their defaults.
-        let old: SaveFile = serde_json::from_str(r#"{"settings":{"port":9001}}"#).unwrap();
+        let old: SaveFile = serde_json::from_str(r#"{"settings":{"port":9001,"enabled":false,"tour_done":true}}"#).unwrap();
         assert_eq!(old.settings.target(), "127.0.0.1:9001");
         assert_eq!(old.settings.min_interval, 1.5);
     }

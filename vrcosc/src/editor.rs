@@ -8,7 +8,7 @@ use crate::template::{self, Source, Token, VARIABLES, VarInfo};
 use crate::theme;
 use eframe::egui::{
     self, Align, Area, Color32, DragValue, FontId, Frame, Id, Key, Layout, Margin, Modifiers, Order, Popup, Rect,
-    RectAlign, RichText, ScrollArea, Stroke, TextEdit,
+    RectAlign, Response, RichText, ScrollArea, Stroke, TextEdit,
     text::{CCursor, CCursorRange, LayoutJob, TextFormat},
 };
 
@@ -44,7 +44,7 @@ pub fn options(ui: &mut egui::Ui, project: &mut Project, id: u64) -> Option<Acti
     });
     ui.separator();
     let mut action = None;
-    if theme::menu_item(ui, true, "Hide text if no data", "[[ ]]") {
+    if theme::menu_item(ui, true, "Hide selected text when empty", "[[ ]]") {
         action = Some(Action::Optional);
     }
     if theme::menu_item(ui, true, "Duplicate", "Ctrl+D") {
@@ -54,6 +54,19 @@ pub fn options(ui: &mut egui::Ui, project: &mut Project, id: u64) -> Option<Acti
         action = Some(Action::Delete);
     }
     action
+}
+
+/// Why a source has nothing to show.
+fn missing(source: Source, settings: &Settings) -> &'static str {
+    match source {
+        Source::Music => "No song is playing.",
+        Source::Weather if settings.weather_location.trim().is_empty() => "The weather needs your city.",
+        Source::Weather => "There's no weather yet.",
+        Source::Heart if !settings.uses(source) => "Heart rate is turned off.",
+        Source::Heart => "There's no heart rate yet.",
+        Source::Trackers => "No SlimeVR trackers found.",
+        Source::Time | Source::Computer => "Your computer doesn't report all of this.",
+    }
 }
 
 fn text_id(clip: u64) -> Id {
@@ -68,10 +81,14 @@ fn unfinished(text: &str, cursor: usize) -> Option<(usize, String)> {
     typed.chars().all(char::is_alphanumeric).then(|| (before[..open].chars().count(), typed.to_owned()))
 }
 
-/// Variables matching what's typed, names starting with it first.
-fn suggestions(typed: &str) -> Vec<&'static VarInfo> {
+/// Variables matching what's typed, names starting with it first. Kinds that aren't used only show up when nothing else
+/// matches.
+fn suggestions(typed: &str, uses: impl Fn(Source) -> bool) -> Vec<&'static VarInfo> {
     let typed = typed.to_lowercase();
-    let mut found: Vec<_> = VARIABLES.iter().filter(|v| v.name.to_lowercase().contains(&typed)).collect();
+    let mut found: Vec<_> = VARIABLES.iter().filter(|v| v.name.to_lowercase().contains(&typed) || v.label.to_lowercase().contains(&typed)).collect();
+    if found.iter().any(|v| uses(v.source)) {
+        found.retain(|v| uses(v.source));
+    }
     found.sort_by_key(|v| !v.name.to_lowercase().starts_with(&typed));
     found.truncate(SUGGESTIONS);
     found
@@ -124,7 +141,8 @@ impl Editor {
         }
     }
 
-    /// `on_stage` is the text the preview shows, so it isn't repeated here.
+    /// `number` is the message's place in the list, or `None` with the timeline, which has the message's options in a
+    /// menu here. `on_stage` is the text the preview shows, so it isn't repeated.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -132,15 +150,19 @@ impl Editor {
         settings: &mut Settings,
         palette: &mut Palette,
         id: u64,
+        number: Option<usize>,
         on_stage: &str,
     ) -> Option<Action> {
+        if let Some(number) = number {
+            ui.label(RichText::new(format!("Write message {number}")).font(theme::medium(14.0)));
+        }
         // A long message scrolls, so what's under it stays in view.
         let height = (ui.available_height() * 0.6).max(84.0);
         let clip = project.get_mut(id)?;
         let text_rect = ScrollArea::vertical()
             .id_salt(("text", id))
             .max_height(height)
-            .show(ui, |ui| self.text_box(ui, id, &mut clip.text))
+            .show(ui, |ui| self.text_box(ui, id, &mut clip.text, settings))
             .inner_rect;
 
         let rendered = template::render(&clip.text);
@@ -150,49 +172,77 @@ impl Editor {
         let text = clip.text.clone();
 
         let row = ui.horizontal(|ui| {
-            let insert = ui.button("Insert").on_hover_text("Live values and emoji");
+            let live = ui.button("Add live info").on_hover_text("The time, your song, the weather and more");
+            let emoji = ui.button("Emoji");
             // Above the text, so you can see what you're adding to.
-            let picked = theme::menu(Popup::from_toggle_button_response(&insert))
-                .anchor(text_rect)
-                .align(RectAlign::TOP_START)
-                .layout(Layout::top_down(Align::Min))
-                .width(400.0)
-                .show(|ui| {
-                    ui.set_width(400.0);
-                    ui.set_height(290.0);
-                    let picked = palette.show(ui, settings);
-                    // Emoji often come in twos and threes, so those leave it open.
-                    if picked.as_ref().is_some_and(|p| p.starts_with("{{")) {
-                        ui.close();
-                    }
-                    picked
-                })
-                .and_then(|r| r.inner);
-            if chars * 5 > MAX_CHARS * 4 || lines >= MAX_LINES {
-                let color = if over { theme::WARN } else { theme::MUTED };
-                let count = format!("{chars} of {MAX_CHARS} characters, {lines} of {MAX_LINES} lines");
-                ui.label(RichText::new(count).small().color(color));
-            }
+            let above = |button: &Response| {
+                theme::menu(Popup::from_toggle_button_response(button))
+                    .anchor(text_rect)
+                    .align(RectAlign::TOP_START)
+                    .layout(Layout::top_down(Align::Min))
+                    .width(400.0)
+            };
+            let size = |ui: &mut egui::Ui| {
+                ui.set_width(400.0);
+                ui.set_height(290.0);
+            };
+            let info = above(&live).show(|ui| {
+                size(ui);
+                let picked = palette.live(ui, settings);
+                if picked.is_some() {
+                    ui.close();
+                }
+                picked
+            });
+            // Emoji often come in twos and threes, so those leave it open.
+            let face = above(&emoji).show(|ui| {
+                size(ui);
+                palette.emoji(ui)
+            });
+            let picked = info.and_then(|r| r.inner).or(face.and_then(|r| r.inner));
+
             let action = ui
                 .with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let button = ui.button("Options");
-                    theme::menu(Popup::from_toggle_button_response(&button)).show(|ui| options(ui, project, id)).and_then(|r| r.inner)
+                    let action = if number.is_none() {
+                        let button = ui.button("Options");
+                        theme::menu(Popup::from_toggle_button_response(&button)).show(|ui| options(ui, project, id)).and_then(|r| r.inner)
+                    } else {
+                        None
+                    };
+                    let mut count = format!("{chars} of {MAX_CHARS} characters");
+                    if lines + 1 >= MAX_LINES {
+                        count += &format!(", {lines} of {MAX_LINES} lines");
+                    }
+                    ui.label(RichText::new(count).small().color(if over { theme::WARN } else { theme::MUTED }));
+                    action
                 })
                 .inner;
-            (Popup::default_response_id(&insert), picked, action)
+            (Popup::default_response_id(&live), picked, action)
         });
-        let (insert_menu, picked, action) = row.inner;
+        let (live_menu, picked, action) = row.inner;
         if let Some(s) = picked {
             self.insert(ui.ctx(), project, id, &s);
         }
 
         ScrollArea::vertical().id_salt("result").auto_shrink([false, false]).show(ui, |ui| {
             for source in without_data(&text) {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{} has no data right now.", source.label())).small().color(theme::MUTED));
-                    if ui.link(RichText::new("See why").small()).clicked() {
+                ui.horizontal_wrapped(|ui| {
+                    let hide = template::hide_missing(&text, source);
+                    let mut why = missing(source, settings).to_owned();
+                    if hide.is_none() {
+                        why += " That part stays hidden until there is.";
+                    }
+                    ui.label(RichText::new(why).small().color(theme::WARN));
+                    if source != Source::Computer && ui.small_button("Set up").clicked() {
+                        settings.set_uses(source, true);
                         palette.open(source);
-                        Popup::open_id(ui.ctx(), insert_menu);
+                        Popup::open_id(ui.ctx(), live_menu);
+                    }
+                    if let Some(hidden) = hide
+                        && ui.small_button("Hide this line when empty").clicked()
+                        && let Some(c) = project.get_mut(id)
+                    {
+                        c.text = hidden;
                     }
                 });
             }
@@ -200,7 +250,7 @@ impl Editor {
             if rendered.trim().is_empty() || (kept == on_stage && !over) {
                 return;
             }
-            let title = if over { "VRChat cuts off the crossed-out part" } else { "Reads as" };
+            let title = if over { "VRChat cuts off the crossed-out part" } else { "This message will say" };
             ui.label(RichText::new(title).small().color(if over { theme::WARN } else { theme::MUTED }));
             Frame::new().fill(theme::BUBBLE).corner_radius(12.0).inner_margin(Margin::symmetric(16, 9)).show(ui, |ui| {
                 let mut job = LayoutJob::default();
@@ -215,7 +265,7 @@ impl Editor {
         action
     }
 
-    fn text_box(&mut self, ui: &mut egui::Ui, clip: u64, text: &mut String) {
+    fn text_box(&mut self, ui: &mut egui::Ui, clip: u64, text: &mut String, settings: &mut Settings) {
         let id = text_id(clip);
         let ctx = ui.ctx().clone();
 
@@ -224,7 +274,7 @@ impl Editor {
         let focused = ctx.memory(|m| m.has_focus(id));
         let cursor = TextEdit::load_state(&ctx, id).and_then(|s| s.cursor.char_range()).filter(|r| r.is_empty());
         let open = cursor.filter(|_| focused || on_popup).and_then(|r| unfinished(text, r.primary.index.0));
-        let found = open.as_ref().map(|(_, typed)| suggestions(typed)).unwrap_or_default();
+        let found = open.as_ref().map(|(_, typed)| suggestions(typed, |s| settings.uses(s))).unwrap_or_default();
         if found.is_empty() {
             self.highlighted = 0;
             self.popup = None;
@@ -241,10 +291,12 @@ impl Editor {
             if key(Key::Enter)
                 && let Some((start, typed)) = &open
             {
-                complete(&ctx, id, text, *start, typed, found[self.highlighted].name);
+                let v = found[self.highlighted];
+                settings.set_uses(v.source, true);
+                complete(&ctx, id, text, *start, typed, v.name);
                 self.highlighted = 0;
                 self.popup = None;
-                return self.text_box(ui, clip, text);
+                return self.text_box(ui, clip, text, settings);
             }
         }
 
@@ -258,7 +310,7 @@ impl Editor {
             .desired_width(f32::INFINITY)
             .desired_rows(3)
             .margin(Margin::symmetric(12, 9))
-            .hint_text("What should it say? Type {{ for live values.")
+            .hint_text("Type your message here")
             .layouter(&mut layouter)
             .show(ui);
         if std::mem::take(&mut self.focus) {
@@ -274,23 +326,24 @@ impl Editor {
                 let mut picked = None;
                 for (i, v) in found.iter().enumerate() {
                     let mut job = LayoutJob::default();
-                    job.append(v.name, 0.0, TextFormat::simple(FontId::proportional(14.0), theme::source(v.source)));
-                    let value = template::value(v.name).unwrap_or_else(|| "no data".into());
+                    job.append(v.label, 0.0, TextFormat::simple(FontId::proportional(14.0), theme::source(v.source)));
+                    let value = template::value(v.name).unwrap_or_else(|| "nothing right now".into());
                     job.append(&value, 12.0, TextFormat::simple(FontId::proportional(13.0), theme::MUTED));
                     let fill = if i == self.highlighted { theme::RAISED_HOVER } else { Color32::TRANSPARENT };
                     let row = ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
                         ui.add(egui::Button::new(job).fill(fill).truncate())
                     });
                     if row.inner.on_hover_text(v.description).clicked() {
-                        picked = Some(v.name);
+                        picked = Some(*v);
                     }
                 }
                 picked
             })
         });
         self.popup = Some(area.response.rect);
-        if let Some(name) = area.inner.inner {
-            complete(&ctx, id, text, start, &typed, name);
+        if let Some(v) = area.inner.inner {
+            settings.set_uses(v.source, true);
+            complete(&ctx, id, text, start, &typed, v.name);
             self.focus = true;
             self.popup = None;
         }
@@ -327,9 +380,14 @@ mod tests {
 
     #[test]
     fn best_match_comes_first() {
-        assert_eq!(suggestions("temp")[0].name, "Temp");
-        assert_eq!(suggestions("song")[0].name, "Song");
-        assert!(suggestions("zzz").is_empty());
+        assert_eq!(suggestions("temp", |_| true)[0].name, "Temp");
+        assert_eq!(suggestions("song", |_| true)[0].name, "Song");
+        assert_eq!(suggestions("processor", |_| true)[0].name, "CPU");
+        assert!(suggestions("zzz", |_| true).is_empty());
+        // Only what's used, unless nothing used matches.
+        let time_only = |s| s == Source::Time;
+        assert!(suggestions("", time_only).iter().all(|v| v.source == Source::Time));
+        assert_eq!(suggestions("gpu", time_only)[0].name, "GPU");
     }
 
     #[test]

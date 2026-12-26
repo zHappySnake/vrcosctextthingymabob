@@ -1,54 +1,108 @@
-//! The top of the window: the bubble as it is over your head right now, Start, and the menu button.
+//! The top of the window: the bubble as it is over your head right now, the buttons that play it, and Settings.
 //! The sky is lit while messages are going out and dark while they aren't.
 
 use crate::model::{Settings, Shared};
 use crate::theme::{self, mix};
 use crate::template;
 use eframe::egui::{
-    self, Align, Align2, Button, Color32, CornerRadius, DragValue, FontId, Layout, Mesh, Pos2,
-    Rect, Response, RichText, Sense, Shape, Stroke, UiBuilder, Vec2, text::LayoutJob,
+    self, Align, Align2, Button, Color32, CornerRadius, DragValue, FontId, Layout, Mesh, Popup, Pos2, Rect, Response,
+    RichText, Sense, Shape, Stroke, UiBuilder, Vec2, text::LayoutJob,
 };
 
 /// Width of the controls on each side of the bubble.
-const SIDE: f32 = 100.0;
+const SIDE: f32 = 136.0;
 /// How far down the horizon is.
 const HORIZON: f32 = 0.8;
 
-/// Returns the menu button.
-pub fn show(ui: &mut egui::Ui, s: &mut Shared, pos: f64) -> Response {
+pub struct Output {
+    /// The settings button.
+    pub settings: Response,
+    /// Where Start and the button below it are.
+    pub start: Rect,
+}
+
+pub fn show(ui: &mut egui::Ui, s: &mut Shared, pos: f64) -> Output {
     let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
-    let live = s.playback.playing && s.settings.enabled && s.status.error.is_none();
-    let light = ui.ctx().animate_bool_with_time(ui.scope_id().with("sky"), live, 0.4);
+    let sending = s.playback.sending();
+    let previewing = s.playback.playing && !sending;
+    let error = s.status.error.clone().filter(|_| sending);
+    let light = ui.ctx().animate_bool_with_time(ui.scope_id().with("sky"), sending && error.is_none(), 0.4);
     sky(ui, rect, light);
 
     let inner = rect.shrink2(Vec2::new(18.0, 14.0));
-    let side = |x: f32| Rect::from_min_size(Pos2::new(x, inner.min.y), Vec2::new(SIDE, 38.0));
-    let label = RichText::new(if s.playback.playing { "Stop" } else { "Start" }).font(theme::medium(16.0)).color(theme::WELL);
-    if ui.put(side(inner.min.x), Button::new(label).fill(theme::TEXT)).on_hover_text("Space").clicked() {
-        s.playback.set_playing(!s.playback.playing, s.project.length);
+    let start = Rect::from_min_size(inner.min, Vec2::new(SIDE, 40.0));
+    let label = RichText::new(if sending { "Stop sending" } else { "Start sending" }).font(theme::medium(16.0)).color(theme::WELL);
+    if ui.put(start, Button::new(label).fill(theme::TEXT)).clicked() {
+        if sending {
+            s.playback.set_playing(false, s.project.length);
+        } else {
+            s.playback.start(true, s.project.length);
+        }
     }
-    let menu = ui
-        .scope_builder(
-            UiBuilder::new().max_rect(side(inner.max.x - SIDE)).layout(Layout::right_to_left(Align::Center)),
-            |ui| ui.add(Button::new("Menu").min_size(Vec2::new(0.0, 38.0))),
-        )
+    // Below it: trying the messages out, or help while they're going out.
+    let below = Rect::from_min_size(start.left_bottom() + Vec2::new(0.0, 8.0), Vec2::new(SIDE, 30.0));
+    if sending {
+        let help = ui.put(below, Button::new("Not showing up?"));
+        theme::menu(Popup::from_toggle_button_response(&help)).width(330.0).show(|ui| {
+            ui.set_width(330.0);
+            troubleshooting(ui, &mut s.settings);
+        });
+    } else {
+        let label = if previewing { "Stop preview" } else { "Preview" };
+        if ui.put(below, Button::new(label)).on_hover_text("Plays your messages here. Nobody else sees them.").clicked() {
+            if previewing {
+                s.playback.set_playing(false, s.project.length);
+            } else {
+                s.playback.start(false, s.project.length);
+            }
+        }
+    }
+    let right = Rect::from_min_size(Pos2::new(inner.max.x - SIDE, inner.min.y), Vec2::new(SIDE, 40.0));
+    let settings = ui
+        .scope_builder(UiBuilder::new().max_rect(right).layout(Layout::right_to_left(Align::Center)), |ui| {
+            ui.add(Button::new("Settings").min_size(Vec2::new(0.0, 40.0)))
+        })
         .inner;
 
-    let (caption, color) = if let Some(err) = &s.status.error {
+    let (caption, color) = if let Some(err) = error {
         (format!("Can't send: {err}"), theme::WARN)
-    } else if live {
-        ("Sending this now".to_owned(), theme::TEXT)
-    } else if s.playback.playing {
-        ("Sending is off. Turn it on in the menu.".to_owned(), theme::MUTED)
+    } else if sending {
+        ("Sending to VRChat".to_owned(), theme::TEXT)
+    } else if previewing {
+        ("Preview only, nobody else sees this".to_owned(), theme::TEXT)
     } else {
-        ("Preview".to_owned(), theme::MUTED)
+        ("Not sending".to_owned(), theme::TEXT)
     };
     let middle = Rect::from_min_max(
         Pos2::new(inner.min.x + SIDE + 10.0, rect.min.y),
         Pos2::new(inner.max.x - SIDE - 10.0, rect.max.y),
     );
     bubble(ui, middle, &template::render_layers(&s.project.texts_at(pos)), &caption, color);
-    menu
+    Output { settings, start: start.union(below) }
+}
+
+/// What to try when the bubble doesn't show up in VRChat. The app can't tell by itself, since VRChat never answers.
+pub fn troubleshooting(ui: &mut egui::Ui, set: &mut Settings) {
+    let steps = [
+        ("Turn on OSC in VRChat", "Open the Action Menu, then Options, OSC, Enabled."),
+        ("Already on?", "Turn OSC off and on again in the same menu."),
+        ("Using another chatbox app?", "Close it. Only one can write to your chatbox at a time."),
+        ("VRChat runs on another device, like a Quest?", "Put that device's IP address under Settings, Advanced."),
+    ];
+    for (title, text) in steps {
+        theme::paragraph(ui, RichText::new(title).font(theme::medium(14.0)));
+        theme::paragraph(ui, RichText::new(text).color(theme::MUTED));
+        ui.add_space(4.0);
+    }
+    let usual = Settings::default().target();
+    if set.target() != usual {
+        let text = format!("Messages go to {}, which isn't the usual address.", set.target());
+        theme::paragraph(ui, RichText::new(text).color(theme::WARN));
+        if ui.button("Use the usual address").clicked() {
+            let Settings { host, port, .. } = Settings::default();
+            (set.host, set.port) = (host, port);
+        }
+    }
 }
 
 fn sky(ui: &egui::Ui, rect: Rect, light: f32) {
@@ -103,19 +157,20 @@ fn bubble(ui: &egui::Ui, area: Rect, text: &str, caption: &str, caption_color: C
     );
 }
 
+/// Address and timing. Most people never need these.
 pub fn connection_settings(ui: &mut egui::Ui, set: &mut Settings) {
-    ui.label(RichText::new("In VRChat: Action Menu, Options, OSC, Enabled.").color(theme::MUTED));
-    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label("Address");
+        ui.add(egui::TextEdit::singleline(&mut set.host).desired_width(f32::INFINITY))
+            .on_hover_text("The device VRChat runs on. 127.0.0.1 is this computer.");
+    });
     egui::Grid::new("connection").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
-        ui.label("Host");
-        ui.add(egui::TextEdit::singleline(&mut set.host).desired_width(150.0));
-        ui.end_row();
         ui.label("Port");
-        ui.add(DragValue::new(&mut set.port).range(1..=65535));
+        ui.add(DragValue::new(&mut set.port).range(1..=65535)).on_hover_text("VRChat listens on 9000.");
         ui.end_row();
-        ui.label("Shortest gap");
+        ui.label("Wait between updates");
         ui.add(DragValue::new(&mut set.min_interval).range(1.0..=30.0).speed(0.1).suffix(" s"))
-            .on_hover_text("Least time between two messages. VRChat blocks faster updates.");
+            .on_hover_text("The least time between two updates. VRChat blocks faster ones.");
         ui.end_row();
         ui.label("Repeat every");
         ui.add(DragValue::new(&mut set.keepalive).range(2.0..=60.0).speed(0.5).suffix(" s"))
@@ -123,5 +178,7 @@ pub fn connection_settings(ui: &mut egui::Ui, set: &mut Settings) {
         ui.end_row();
     });
     ui.add_space(4.0);
-    ui.checkbox(&mut set.notify_sound, "Play VRChat's sound when the text changes");
+    if ui.button("Reset to defaults").clicked() {
+        set.reset_connection();
+    }
 }

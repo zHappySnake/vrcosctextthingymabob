@@ -32,10 +32,10 @@ fn run(shared: Arc<Mutex<Shared>>) {
         let (templates, settings, active) = {
             let s = shared.lock().unwrap();
             let pos = s.playback.position(s.project.length);
-            (s.project.texts_at(pos), s.settings.clone(), s.settings.enabled && s.playback.playing)
+            (s.project.texts_at(pos), s.settings.clone(), s.playback.sending())
         };
 
-        // Clear the bubble once when stopping or disabling.
+        // Clear the bubble once when sending stops.
         if !active {
             if was_active {
                 let res = sender.chatbox(&settings.target(), "", false);
@@ -98,7 +98,7 @@ mod tests {
         s.project.clips.clear();
         s.project.add_clip(0, 0.0, 30.0, "hello".into());
         s.project.add_clip(1, 0.0, 30.0, "[[{{Heartbeat}} bpm]]".into());
-        s.playback.set_playing(true, 30.0);
+        s.playback.start(true, 30.0);
         let shared = Arc::new(Mutex::new(s));
         spawn(shared.clone());
 
